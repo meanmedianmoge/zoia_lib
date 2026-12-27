@@ -15,6 +15,22 @@ finish-args:
   - --filesystem=/run/media
   - --filesystem=/media
 modules:
+  # The PySide6 QtNetwork wheel used by the Live Editor guide links to GSSAPI.
+  # Ship only its runtime libraries and license, without Kerberos services.
+  - name: krb5
+    buildsystem: simple
+    subdir: src
+    sources:
+      - type: archive
+        url: https://kerberos.org/dist/krb5/1.22/krb5-1.22.5.tar.gz
+        sha256: b46a99a5e56ea8f027e9315dd0a149f37b72257d56c61d415d6293d43674f43d
+    build-commands:
+      - ./configure --prefix=/app --disable-rpath --without-keyutils --without-libedit --disable-nls --disable-pkinit
+      - make -j${FLATPAK_BUILDER_N_JOBS}
+      - >-
+        install -Dm755 -t /app/lib lib/libgssapi_krb5.so.2 lib/libkrb5.so.3
+        lib/libk5crypto.so.3 lib/libkrb5support.so.0 lib/libcom_err.so.3
+      - install -Dm644 ../NOTICE /app/share/licenses/krb5/NOTICE
   - python-dependencies.yml
   - name: zoia-lib
     buildsystem: simple
@@ -61,6 +77,7 @@ modules:
         from pathlib import Path
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QImage
+        from PySide6.QtNetwork import QNetworkAccessManager
         from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
         import rtmidi2
         from zoia_lib.backend import zoib
