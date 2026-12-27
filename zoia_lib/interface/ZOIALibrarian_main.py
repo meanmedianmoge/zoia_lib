@@ -152,7 +152,7 @@ class ZOIALibrarianMain(QMainWindow):
         self.tab_3 = -1
         # self.add_rating = None
         # self.add_download_date = None
-        self._version = '2.2'
+        self._version = '2.3'
 
         # Threads
         self.worker_mass = ImportMassWorker(self)

@@ -10,7 +10,7 @@ from zoia_lib.interface.ZOIALibrarian_main import ZOIALibrarianMain
 
 class TestAppUpdates(unittest.TestCase):
     def setUp(self):
-        self.window = SimpleNamespace(ui=Mock(), msg=Mock(), _version='2.2')
+        self.window = SimpleNamespace(ui=Mock(), msg=Mock(), _version='2.3')
 
     def test_connection_failures_stop_check_without_crashing(self):
         for error in (requests.ConnectionError('offline'), requests.Timeout('timed out')):
@@ -38,7 +38,7 @@ class TestAppUpdates(unittest.TestCase):
                 self.window.msg.setWindowTitle.assert_called_once_with('Github Error')
 
     def test_successful_checks_still_compare_versions(self):
-        for version in ('2.2', '2.3'):
+        for version in ('2.2', '2.3', '2.4'):
             with self.subTest(version=version):
                 self.window.ui.reset_mock()
                 self.window.msg.reset_mock()
@@ -49,7 +49,7 @@ class TestAppUpdates(unittest.TestCase):
                     ZOIALibrarianMain.check_for_updates(self.window)
                 self.assertEqual(get.call_count, 1)
                 response.raise_for_status.assert_called_once_with()
-                if version == '2.2':
+                if version in ('2.2', '2.3'):
                     self.window.msg.exec_.assert_not_called()
                     self.window.ui.statusbar.showMessage.assert_called_once_with(
                         'You are already using the latest version!', timeout=5000)

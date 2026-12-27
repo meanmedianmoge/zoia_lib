@@ -121,14 +121,14 @@ From the repository root, replacing the identity below with yours:
 ```sh
 export ZOIA_CODESIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
 export ZOIA_NOTARY_PROFILE='ZOIA-notary'
-export ZOIA_VERSION='2.2'
+export ZOIA_VERSION='2.3'
 bash macOS/release.sh --check
 bash macOS/release.sh --release
 ```
 
-`ZOIA_VERSION` controls the bundle's release version. Update the application's
-own displayed version as part of preparing the corresponding source release;
-this script does not edit source files. Set `ZOIA_PYTHON` to an absolute
+`ZOIA_VERSION` controls the bundle's release version. Run
+`python3 tools/update_version.py "$ZOIA_VERSION" --dry-run` before packaging
+to check that the app, Xcode project and desktop specs agree. Set `ZOIA_PYTHON` to an absolute
 interpreter path to use an environment other than `venv/bin/python`.
 
 The script builds in a new directory under `build/releases`, signs the embedded

@@ -36,7 +36,7 @@ class Patch:
         self._create_backend_directories()
 
         # Library version
-        self._version = 2.2
+        self._version = 2.3
 
     def _create_backend_directories(self):
         """Creates the necessary directories that will store
