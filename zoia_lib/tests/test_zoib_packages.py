@@ -1,0 +1,213 @@
+import ctypes as c
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+from zlib import crc32
+
+from zoia_lib.backend import zoib, zoib_packages as installer, zoib_release as release
+
+
+class TestPackages(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.info = zoib.DeviceInfo(release.BASE_VERSION, release.BUILD_ID, release.RUNTIME_CHECKSUM,
+                                    dict(release.REQUIRED_PACKAGES))
+        self.packages = {name: name.encode() for name in release.PACKAGES}
+        self.card = {name + ".ZPK": name.encode() for name in self.info.packages}
+        self.card["BOOT.ZBX"] = b"boot"
+        self.loads = []
+        self.writes = []
+        self.sdk = Mock()
+        self.sdk.zoib_create.return_value = self.sdk.zoib_ping.return_value = zoib.OK
+        self.sdk.zoib_pkg_install.side_effect = self.load
+        self.sdk.zoib_sd_create.return_value = zoib.OK
+        self.sdk.zoib_sd_get.side_effect = self.read
+        self.sdk.zoib_sd_put.side_effect = self.write
+        self.sdk.zoib_strerror.return_value = b"timeout"
+        self.enterContext(patch.object(zoib, "load_sdk", return_value=self.sdk))
+        self.probe = self.enterContext(patch.object(zoib, "_device_info", return_value=self.info))
+        self.release = self.enterContext(patch.object(installer, "_release_files", return_value=(b"boot", self.packages)))
+
+    def load(self, session, pointer, output):
+        blob = c.cast(pointer, c.POINTER(zoib.ZoibBlob)).contents
+        data = bytes(blob.bytes[:blob.size])
+        item = c.cast(output, c.POINTER(zoib.ZoibInstallItem)).contents
+        item.package.name = data
+        item.package.crc = crc32(data)
+        self.loads.append(data.decode())
+        return zoib.OK
+
+    def read(self, sd, name, buffer, capacity, count):
+        if name.decode() not in self.card:
+            return installer.NOT_FOUND
+        data = self.card[name.decode()]
+        buffer[:len(data)] = data
+        count._obj.value = len(data)
+        return zoib.OK
+
+    def write(self, sd, name, buffer, size, overwrite, count):
+        self.assertEqual(overwrite, int(name.decode() in self.card))
+        self.writes.append(name.decode())
+        self.card[name.decode()] = bytes(buffer[:size])
+        count._obj.value = size
+        return zoib.OK
+
+    def install(self, persistent=True, extras=None, pedal=False):
+        request = installer.PackageInstall(self.info, self.root if persistent else None,
+                                           extras=extras, pedal_confirmed=pedal)
+        return installer.install_packages(Mock(), Event(), request, Mock())
+
+    def test_extra_only_touches_selected_files_and_keeps_baseline_unchanged(self):
+        self.card["PATCHMID.ZPK"] = b"custom version"
+        self.card["NAM.ZPK"] = b"custom module"
+        self.card["OTHER.ZPK"] = b"future module"
+        self.info.packages.update(NAM=1, OTHER=2)
+        del self.info.packages["SDMIDI"]
+        previous = dict(self.card)
+        self.install(extras=("SYNC_LFO", "TRANSPRT"))
+        self.assertEqual(self.card, {**previous, "SYNC_LFO.ZPK": b"SYNC_LFO", "TRANSPRT.ZPK": b"TRANSPRT"})
+        self.assertEqual(self.loads, ["SDMIDI", "TRANSPRT", "SYNC_LFO"])
+        self.assertEqual(self.release.call_args.args[1], {"SDMIDI", "TRANSPRT", "SYNC_LFO"})
+        self.assertEqual(self.sdk.zoib_sd_get.call_count, 5)
+        self.assertFalse(self.info.different)
+
+    def test_required_install_ignores_optional_versions_and_unknown_files(self):
+        self.info.packages.update(CONV=0, OTHER=0)
+        self.card.update({"CONV.ZPK": b"old", "OTHER.ZPK": b"unknown"})
+        self.install()
+        self.assertFalse(self.writes)
+        self.assertEqual(self.sdk.zoib_sd_get.call_count, 7)
+        self.assertEqual(self.release.call_args.args[1], set(release.REQUIRED_PACKAGES))
+
+    def test_empty_or_invalid_extra_selection_cannot_fall_back_to_required(self):
+        for extras in ((), ("PATCH",), ("PANEL",), ("SDMIDI",), ("SLOPE", "UNKNOWN"), ("NAM",), ("CONV",)):
+            with self.assertRaises(ValueError):
+                self.install(extras=extras)
+        self.release.assert_not_called()
+        self.assertFalse(self.writes)
+        self.assertFalse(self.loads)
+
+    def test_optional_dependencies_do_not_trigger_required_repairs(self):
+        del self.info.packages["ZBASE"]
+        with self.assertRaisesRegex(RuntimeError, "ZBase"):
+            self.install(extras=("SLOPE",))
+        self.release.assert_not_called()
+        self.assertFalse(self.loads)
+
+    def test_pedal_extras_can_load_without_patch_services_or_card(self):
+        del self.info.packages["PATCH"]
+        self.install(False, ("NAM", "CONV"), pedal=True)
+        self.assertEqual(self.loads, ["NAM", "CONV"])
+        self.sdk.zoib_sd_create.assert_not_called()
+
+    def test_optional_update_only_stages_selected_files_and_backs_up(self):
+        self.info.packages["SLOPE"] = 123
+        self.card["SLOPE.ZPK"] = b"prior"
+        with self.assertRaisesRegex(RuntimeError, "reboot"):
+            self.install(False, ("SLOPE",))
+        self.assertIn("Reboot", self.install(extras=("SLOPE",)))
+        self.assertFalse(self.loads)
+        self.assertEqual(self.writes, ["SLOPE.ZPK"])
+        self.assertEqual(next(self.root.rglob("SLOPE.ZPK")).read_bytes(), b"prior")
+
+    def test_required_services_load_once_and_persist_on_card(self):
+        for name in ("PATCH", "PATCHMID", "PANEL", "SDMIDI"):
+            del self.card[name + ".ZPK"]
+            del self.info.packages[name]
+        self.assertIn("verified", self.install())
+        self.assertEqual(self.loads, ["SDMIDI", "PATCH", "PATCHMID", "PANEL"])
+        self.assertEqual(self.writes, ["PATCH.ZPK", "PATCHMID.ZPK", "PANEL.ZPK", "SDMIDI.ZPK"])
+        self.assertEqual(self.sdk.zoib_sd_get.call_count, 11)
+        self.sdk.zoib_sd_destroy.assert_called_once()
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_temporary_install_in_dependency_order_never_touches_sd(self):
+        for name in ("ZBASE", "PATCH", "PATCHMID", "PANEL", "SDMIDI"):
+            del self.info.packages[name]
+        self.assertIn("until reboot", self.install(False))
+        self.assertEqual(self.loads, ["ZBASE", "PATCH", "PATCHMID", "PANEL", "SDMIDI"])
+        self.sdk.zoib_sd_create.assert_not_called()
+
+    def test_back_up_and_stage_different_package_for_reboot(self):
+        self.info.packages.update(PATCHMID=0, SDMIDI=123)
+        self.card["PATCHMID.ZPK"] = b"custom"
+        with self.assertRaisesRegex(RuntimeError, "reboot"):
+            self.install(False)
+        self.assertIn("Reboot", self.install())
+        self.assertEqual(self.writes, ["PATCHMID.ZPK"])
+        self.assertEqual(next(self.root.rglob("PATCHMID.ZPK")).read_bytes(), b"custom")
+        self.assertFalse(self.loads)
+        self.assertIn("already match", self.install())
+        self.assertEqual(len(self.writes), 1)
+
+    def test_failed_backup_stops_before_any_write(self):
+        del self.card["PATCH.ZPK"]
+        self.card["PATCHMID.ZPK"] = b"custom"
+        with patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.install()
+        self.assertFalse(self.writes)
+        self.sdk.zoib_sd_destroy.assert_called_once()
+
+    def test_bad_readback_or_timeout_stops_before_next_write(self):
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout):
+                self.card.update({"PATCH.ZPK": b"old", "PATCHMID.ZPK": b"old"})
+                def broken_write(*args):
+                    self.write(*args)
+                    self.card["PATCH.ZPK"] = b"partial"
+                    return zoib.TIMEOUT if timeout else zoib.OK
+
+                self.writes.clear()
+                self.sdk.zoib_sd_put.side_effect = broken_write
+                with self.assertRaisesRegex(RuntimeError, "PATCH.ZPK may be incomplete.*Backups"):
+                    self.install()
+                self.assertEqual(self.writes, ["PATCH.ZPK"])
+
+    def test_bad_boot_or_unavailable_sd_never_writes(self):
+        self.card["BOOT.ZBX"] = b"other"
+        with self.assertRaisesRegex(RuntimeError, "boot.zbx"):
+            self.install()
+        self.sdk.zoib_sd_get.side_effect = None
+        self.sdk.zoib_sd_get.return_value = zoib.BAD_VERSION
+        with self.assertRaisesRegex(RuntimeError, "SdMidi"):
+            self.install()
+        self.assertFalse(self.writes)
+
+    def test_changed_device_or_incompatible_setup_stops_before_loading(self):
+        original = self.info
+        for change in (dict(build_id="unknown"), dict(runtime_checksum=0), dict(packages={}),
+                       dict(inventory_error="unknown")):
+            self.info = replace(original, **change)
+            with self.assertRaises(RuntimeError):
+                self.install()
+        self.release.assert_not_called()
+        self.info = original
+        self.probe.return_value = replace(original, packages={"MONITOR": 1})
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            self.install()
+        self.assertFalse(self.loads)
+        self.assertFalse(self.writes)
+
+
+class TestReleaseSource(unittest.TestCase):
+    def test_untrusted_archive_never_reaches_device(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "release.zip"
+            path.write_bytes(b"incorrect")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                installer._release_files(path, {"PATCH"})
+
+    @patch.object(installer.requests, "get")
+    def test_download_is_bounded_and_verified(self, get):
+        stream = get.return_value.__enter__.return_value
+        for data, reason in ((b"corrupt", "checksum"), (bytes(installer.MAX_ARCHIVE + 1), "size")):
+            stream.iter_content.return_value = [data]
+            with self.assertRaisesRegex(ValueError, reason):
+                installer._release_files(None, {"PATCH"})
+        self.assertEqual(get.call_args.args, (release.DOWNLOAD_URL,))

@@ -33,7 +33,9 @@ elif identity and (target_arch or platform.machine()) in ('x86_64', 'universal2'
 a = Analysis(
     [str(source / 'startup.py')],
     pathex=[str(source)],
-    datas=[(str(path), '.') for pattern in ('*.css', '*.html', '*.json', '*.png', '*.ui')
+    binaries=[(str(source / 'lib/libzoib.dylib'), 'lib')],
+    datas=[(str(source / 'lib/ZOIB-LICENSE.txt'), 'lib')] +
+          [(str(path), '.') for pattern in ('*.css', '*.html', '*.json', '*.png', '*.ui')
            for path in source.glob(pattern)],
     hiddenimports=['orderedmultidict.__version__'],
     excludes=['PyQt5', 'PyQt6', 'PySide2'],

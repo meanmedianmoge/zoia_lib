@@ -6,4 +6,5 @@ certifi>=2026.10.18
 requests==2.34.2
 jsonschema==4.17.3
 rarfile~=4.0
+rtmidi2==1.5.0
 setuptools>=84.1.0

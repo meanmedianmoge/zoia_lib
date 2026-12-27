@@ -11,8 +11,9 @@ version = '2.2'
 a = Analysis(
     ['startup.py'],
     pathex=[spec_root],
-    binaries=[('/home/ubuntu/Downloads/zoia_distro/orderedmultidict/__version__.py', './orderedmultidict/')],
-    datas=[('*.css', '.'), ('*.html', '.'), ('*.json', '.'), ('*.png', '.')],
+    binaries=[('lib/libzoib.so', 'lib')],
+    datas=[('*.css', '.'), ('*.html', '.'), ('*.json', '.'), ('*.png', '.'),
+           ('lib/ZOIB-LICENSE.txt', 'lib'), ('orderedmultidict/__version__.py', 'orderedmultidict/')],
     hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],

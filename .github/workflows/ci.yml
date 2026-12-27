@@ -7,6 +7,33 @@ on:
     branches: [ main, master ]
 
 jobs:
+  libzoib:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.14'
+    - uses: msys2/setup-msys2@v2
+      if: runner.os == 'Windows'
+      with:
+        msystem: UCRT64
+        path-type: inherit
+        install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+    - name: Stage the native library
+      if: runner.os != 'Windows'
+      run: python tools/make_distro.py
+    - name: Stage the native library with MinGW
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: python tools/make_distro.py
+    - name: Verify the packaged library and Python binding
+      working-directory: distro
+      run: python -c "import sys, zoib; sys.frozen = True; print(zoib.load_sdk().zoib_abi_version())"
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

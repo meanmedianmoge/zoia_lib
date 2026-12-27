@@ -2,6 +2,8 @@
 import argparse
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 FROM_RE = re.compile(r"^(\s*)from\s+zoia_lib\.([^\s]+)\s+import\s+([^#]+?)(\s*#.*)?$")
@@ -100,6 +102,9 @@ def build_distro(src_root, dest_root, project_root):
         orderedmultidict_dir,
     ) = iter_sources(src_root, project_root)
     dest_root.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        sys.executable, project_root / "tools/build_libzoib.py", "--dest", dest_root / "lib",
+    ], check=True)
 
     for py_path in py_sources:
         adjust_meipass = py_path.name == "utilities.py"

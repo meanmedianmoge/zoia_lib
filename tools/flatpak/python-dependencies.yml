@@ -1,0 +1,90 @@
+# Freedesktop 25.08, CPython 3.13, Linux x86_64. Update with requirements.txt.
+name: python-dependencies
+buildsystem: simple
+build-commands:
+  # A real site-packages directory runs the setuptools .pth hook for NodeGraphQt.
+  - python3 -m venv --without-pip /app/venv
+  - >-
+    python3 -m pip --python /app/venv install --no-index --find-links=wheels
+    --no-cache-dir --no-compile -r requirements.txt nodegraphqt-*.whl
+sources:
+  - type: file
+    path: ../../requirements.txt
+  - type: file
+    path: ../nodegraph/nodegraphqt-0.1.7-py3-none-any.whl
+  - type: file
+    url: https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl
+    sha256: c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl
+    sha256: 7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/21/59/0a22abdaa8c34c1daa886001c3f238e9b09dbaeaa75febf7f8f203520774/charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+    sha256: 656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/41/ef/a572e03144d18842c480bd25165ec50ddc20b1744b2aeaaae4408a281f6f/furl-2.1.3-py2.py3-none-any.whl
+    sha256: 9ab425062c4217f9802508e45feb4a83e54324273ac4b202f1850363309666c0
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl
+    sha256: 31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/c1/97/c698bd9350f307daad79dd740806e1a59becd693bd11443a0f531e3229b3/jsonschema-4.17.3-py3-none-any.whl
+    sha256: a870ad254da1a8ca84b6a2905cac29d265f805acc57af304784962a2aa6508f6
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/b2/6c/d8a02ffb24876b5f51fbd781f479fc6525a518553a4196bd0433dae9ff8e/orderedmultidict-1.0.2-py2.py3-none-any.whl
+    sha256: ab5044c1dca4226ae4c28524cfc5cc4c939f0b49e978efa46a6ad6468049f79b
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl
+    sha256: 076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/23/88/0acd180010aaed4987c85700b7cc17f9505f3edb4e5873e4dc67f613e338/pyrsistent-0.20.0-py3-none-any.whl
+    sha256: c55acc4733aad6560a7f5f818466631f07efc001fd023f34a6c203f8b6df0f0b
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/35/d3/ab5cd2fac3d34469c7376e0cd18eec92905dbe44748c70bda7699a2a7206/pyside6-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl
+    sha256: 1b89ce8558d4b4f35b85bff1db90d680912e4d3ce9e79ff804d6fef1d1a151ef
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/a5/69/e1ab8c756fd3984b1fd7b186446227f524f6b561160bfbfdba8874b4709a/pyside6_addons-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl
+    sha256: 030a851163b51dbf0063be59e9ddb6a9e760bde89a28e461ccc81a224d286eaf
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/99/20/3a6ca95052e1744b5a3eba164e2dd451d358a3dcaf78179de4b45c8e3f47/pyside6_essentials-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl
+    sha256: 660aea45bfa36f1e06f799b934c2a7df963bd31abc5083e8bb8a5bfaef45686b
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/f5/36/ffd87452bf72310dfd1185ade33e5b8be374ab370d19573a8197ca25c95b/rarfile-4.5-py3-none-any.whl
+    sha256: c74341f4b9a3a3ebb35ef396d59daf059eb028f34995a7162950a41d97b84de9
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl
+    sha256: 2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/b1/e0/6dbf79e6fcf55e0417da8ce019ad40f35742ce16fad55df358494577784c/rtmidi2-1.5.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl
+    sha256: b48dfa8ff5dd566fa16bd8dacb90a4e2d5dbcb858b21389bcb60a1d370aa760d
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl
+    sha256: ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/52/88/292e0576489c46624ab419ee284ac5a59ae10e2eb34a58b6abca51dfd290/shiboken6-6.10.2-cp39-abi3-manylinux_2_34_x86_64.whl
+    sha256: ace0790032d9cb0adda644b94ee28d59410180d9773643bb6cf8438c361987ad
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl
+    sha256: 4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+    dest: wheels
+  - type: file
+    url: https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl
+    sha256: 0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3
+    dest: wheels

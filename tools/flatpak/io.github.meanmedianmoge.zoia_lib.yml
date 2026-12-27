@@ -1,41 +1,78 @@
-app-id: io.github.meanmedianmoge.zoia_lib
-runtime: org.kde.Platform
-runtime-version: "6.6"
-sdk: org.kde.Sdk
-sdk-extensions:
-  - org.freedesktop.Sdk.Extension.python3
+id: io.github.meanmedianmoge.zoia_lib
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
 command: zoia-librarian
 finish-args:
   - --share=network
+  - --share=ipc
   - --socket=wayland
-  - --socket=x11
+  - --socket=fallback-x11
+  # RtMidi uses the ALSA sequencer at /dev/snd/seq.
+  - --socket=pulseaudio
   - --device=dri
   - --filesystem=home
   - --filesystem=/run/media
   - --filesystem=/media
-build-options:
-  append-path: /usr/lib/sdk/python3/bin
-  env:
-    PYTHONPATH: /app/lib/python3.11/site-packages:/app
 modules:
-  - name: nodegraphqt
-    buildsystem: simple
-    sources:
-      - type: git
-        url: https://github.com/meanmedianmoge/NodeGraphQt.git
-        branch: zgraph6
-    build-commands:
-      - python3 -m pip install --no-deps --prefix=/app .
+  - python-dependencies.yml
   - name: zoia-lib
     buildsystem: simple
+    # Build from this checkout, including uncommitted code. Avoid copying the
+    # repository root, which can contain builder output and host environments.
     sources:
       - type: dir
-        path: ..
+        path: ../../zoia_lib
+        dest: zoia_lib
+        skip: [tests, backend/lib]
+      - type: dir
+        path: ../../documentation/resources
+        dest: documentation/resources
+      - type: dir
+        path: ../../vendor/libzoib
+        dest: vendor/libzoib
+      - type: file
+        path: ../build_libzoib.py
+        dest: tools
+      - type: file
+        path: zoia-librarian.sh
+      - type: file
+        path: io.github.meanmedianmoge.zoia_lib.desktop
+      - type: file
+        path: io.github.meanmedianmoge.zoia_lib.metainfo.xml
     build-commands:
-      - python3 -m pip install --no-deps --prefix=/app -r requirements.txt
-      - install -D -m 755 flatpak/zoia-librarian.sh /app/bin/zoia-librarian
-      - install -D -m 644 flatpak/io.github.meanmedianmoge.zoia_lib.desktop /app/share/applications/io.github.meanmedianmoge.zoia_lib.desktop
-      - install -D -m 644 flatpak/io.github.meanmedianmoge.zoia_lib.metainfo.xml /app/share/metainfo/io.github.meanmedianmoge.zoia_lib.metainfo.xml
-      - install -D -m 644 zoia_lib/interface/resources/splash.png /app/share/icons/hicolor/256x256/apps/io.github.meanmedianmoge.zoia_lib.png
-      - mkdir -p /app/zoia_lib
-      - cp -R zoia_lib /app/zoia_lib
+      - |
+        set -eu
+        for dir in zoia_lib zoia_lib/backend zoia_lib/common zoia_lib/interface zoia_lib/common/schemas; do
+          install -Dm644 -t "/app/$dir" "$dir"/*.py
+        done
+      - install -Dm644 -t /app/zoia_lib/common/schemas zoia_lib/common/schemas/*.json
+      - install -Dm644 -t /app/zoia_lib/interface/resources zoia_lib/interface/resources/*
+      - install -Dm644 -t /app/documentation/resources documentation/resources/*.html
+      - python3 tools/build_libzoib.py --dest /app/zoia_lib/backend/lib
+      - install -Dm755 zoia-librarian.sh /app/bin/zoia-librarian
+      - install -Dm644 ${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 ${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - |
+        cd /app
+        /app/venv/bin/python -B - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QImage
+        from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
+        import rtmidi2
+        from zoia_lib.backend import zoib
+
+        # Check the packaged ABI and layouts without opening any MIDI ports.
+        zoib.load_sdk()
+        if not json.loads(Path("zoia_lib/common/schemas/ZoiBLayouts.json").read_text()):
+            raise SystemExit("Missing ZoiB module layouts")
+
+        icon = Path("share/icons/hicolor/256x256/apps") / (os.environ["FLATPAK_ID"] + ".png")
+        icon.parent.mkdir(parents=True, exist_ok=True)
+        splash = QImage("zoia_lib/interface/resources/splash.png")
+        if not splash.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(str(icon)):
+            raise SystemExit("Could not install the application icon")
+        PY

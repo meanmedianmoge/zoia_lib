@@ -15,6 +15,7 @@ from PySide6.QtGui import QAction, QIcon, QFont, QScreen
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QInputDialog,
     QTableWidgetItem,
@@ -28,6 +29,7 @@ import zoia_lib.common.errors as errors
 from zoia_lib.interface.ZOIALibrarian_bank import ZOIALibrarianBank
 from zoia_lib.interface.ZOIALibrarian_editor import ZOIALibrarianEditor
 from zoia_lib.interface.ZOIALibrarian_local import ZOIALibrarianLocal
+from zoia_lib.interface.ZOIALibrarian_midi import LiveEditorTab, PatchUpload
 from zoia_lib.interface.ZOIALibrarian_ps import ZOIALibrarianPS
 from zoia_lib.interface.ZOIALibrarian_sd import ZOIALibrarianSD
 from zoia_lib.interface.ZOIALibrarian_util import ZOIALibrarianUtil
@@ -121,6 +123,13 @@ class ZOIALibrarianMain(QMainWindow):
             self,
             self.local
         )
+        self.live_editor = LiveEditorTab(self.ui.tabs, package_backups=Path(self.path) / "Editor" / "ZoiB Backups")
+        self.live_editor.patch_read.connect(self.editor.open_device_patch)
+        self.live_editor.guide_finished.connect(self._show_live_editor)
+        self.ui.tabs.insertTab(self.ui.tabs.indexOf(self.ui.tab_sd) + 1, self.live_editor, "Live Editor")
+        self.ui.tabs.setAccessibleDescription(
+            "Switch between PatchStorage, Local Storage, SD Card, Live Editor, and Banks."
+        )
 
         # Instance variables.
         self.patch_cache = []
@@ -138,7 +147,6 @@ class ZOIALibrarianMain(QMainWindow):
         self.local_sizes = None
         self.sd_sizes = None
         self.bank_sizes = None
-        self.font = None
         self.local_pch_count = -1
         self.tab_1 = -1
         self.tab_3 = -1
@@ -211,8 +219,10 @@ class ZOIALibrarianMain(QMainWindow):
             self.resize(data[0]["width"], data[0]["height"])
 
             # Font
-            self.font = QFont(data[0]["font"], data[0]["font_size"])
-            self.util.set_font(self.font)
+            self.util.set_font(QFont(
+                data[0].get("font") or self.util.font.family(),
+                data[0].get("font_size") or self.util.font.pointSize(),
+            ))
 
             self.ps_sizes = data[1]
             self.local_sizes = data[2]
@@ -313,6 +323,10 @@ class ZOIALibrarianMain(QMainWindow):
             lambda: self.util.change_font("-")
         )
         self.ui.actionQuit.triggered.connect(self._try_quit)
+        midi_menu = QMenu("MIDI", self)
+        guide_action = midi_menu.addAction("Getting Started with Live Editor…", self.live_editor.show_guide)
+        midi_menu.addAction("MIDI Test…", self._open_midi_test)
+        self.ui.menubar.insertMenu(self.ui.menuHelp.menuAction(), midi_menu)
         self.ui.check_for_updates_btn.clicked.connect(
             self.local.update_local_patches_thread
         )
@@ -334,6 +348,7 @@ class ZOIALibrarianMain(QMainWindow):
         self.welcome_action.setShortcut("Ctrl+W")
         self.ui.menuHelp.insertAction(self.ui.actionDocumentation, self.welcome_action)
         self.welcome_action.triggered.connect(self.util.show_welcome)
+        self.ui.menuHelp.insertAction(self.ui.actionDocumentation, guide_action)
         self.ui.actionReset_API_Token.triggered.connect(self.util.reset_api_token)
         self.ui.refresh_pch_btn.clicked.connect(self.ps.reload_ps_thread)
         self.ui.update_patch_notes.clicked.connect(self.local.update_patch_notes)
@@ -387,18 +402,11 @@ class ZOIALibrarianMain(QMainWindow):
             btn = self.local.get_btn(i)
             btn.clicked.connect(self.local.viz_display)
 
-        # Set the theme.
+        # Apply the theme and the saved or default font.
         self.util.toggle_dark()
 
         # Set the rows
         self.util.row_invert()
-
-        # Font consistency.
-        self.util.change_font(
-            QFont("Verdana", 10)
-            if self.font is None
-            else data[0]["font"] + "%" + str(data[0]["font_size"])
-        )
 
         # Modify the display sizes for some widgets.
         if self.ps_sizes is None:
@@ -532,21 +540,18 @@ class ZOIALibrarianMain(QMainWindow):
 
         # Reset the previous tag/cat (if it existed).
         self.local.set_prev_tag_cat(None)
-        curr_index = self.ui.tabs.currentIndex()
-        if curr_index in (1, 3):
+        current_tab = self.ui.tabs.currentWidget()
+        if current_tab in (self.ui.tab_ls, self.ui.tab_bank):
             # Defer sizing until the tab layout is finalized.
             QTimer.singleShot(0, lambda: self.reset_ui(tab=1))
-
-        # Figure out what tab we switched to.
-        if curr_index == 1 or curr_index == 3:
             # Only reload the table data if we need to (new # of patches).
             if (
                 (
-                    curr_index == 1
+                    current_tab is self.ui.tab_ls
                     and self.ui.table_local.rowCount() == 1
                 )
                 or (
-                    curr_index == 3
+                    current_tab is self.ui.tab_bank
                     and self.ui.table_bank_local.rowCount() == 1
                 )
                 or self.local_pch_count == -1
@@ -558,9 +563,9 @@ class ZOIALibrarianMain(QMainWindow):
                     self.local_pch_count != len(os.listdir(self.path))
                     and self.local_pch_count != -1
                 ) or self.tab_1 != self.tab_3:
-                    if curr_index == 1:
+                    if current_tab is self.ui.tab_ls:
                         self.tab_1 = 0
-                    if curr_index == 3:
+                    if current_tab is self.ui.tab_bank:
                         self.tab_3 = 0
 
                     if self.tab_1 == self.tab_3:
@@ -570,7 +575,7 @@ class ZOIALibrarianMain(QMainWindow):
                 self.local.get_local_patches()
                 self.local_pch_count = len(os.listdir(self.path))
             # Context cleanup
-            if curr_index == 3:
+            if current_tab is self.ui.tab_bank:
                 self.ui.text_browser_bank.setText("")
             else:
                 self.ui.text_browser_local.setText("")
@@ -581,7 +586,7 @@ class ZOIALibrarianMain(QMainWindow):
                 self.ui.btn_prev_page.setEnabled(False)
                 self.ui.btn_next_page.setEnabled(False)
                 self.local.viz_disable()
-        elif curr_index == 2:
+        elif current_tab is self.ui.tab_sd:
             # SD card tab, need to check if an SD card has been specified.
             if self.sd.get_sd_root() is None:
                 self.msg.setWindowTitle("No SD Path")
@@ -592,8 +597,8 @@ class ZOIALibrarianMain(QMainWindow):
                 self.sd.sd_path(False, self.width())
                 if self.sd.get_sd_root() is None:
                     # user cancelled without providing a path
-                    self.ui.tabs.setCurrentIndex(1)
-        elif curr_index == 0 and self.ui.table_PS.rowCount() == 1:
+                    self.ui.tabs.setCurrentWidget(self.ui.tab_ls)
+        elif current_tab is self.ui.tab_ps and self.ui.table_PS.rowCount() == 1:
             # We started the app with no internet, need to check if there
             # is a connection now and retry to get the patches.
             api_2 = PatchStorage()
@@ -647,31 +652,33 @@ class ZOIALibrarianMain(QMainWindow):
         """
 
         # Figure out what table we are working with.
-        table_index = self.ui.tabs.currentIndex()
+        current_tab = self.ui.tabs.currentWidget()
 
         # Get the current table.
         curr_table = {
-            0: self.ui.table_PS,
-            1: self.ui.table_local,
-            3: self.ui.table_bank_local,
-        }[table_index]
+            self.ui.tab_ps: self.ui.table_PS,
+            self.ui.tab_ls: self.ui.table_local,
+            self.ui.tab_bank: self.ui.table_bank_local,
+        }.get(current_tab)
+        if curr_table is None:
+            return
 
         # Clear the contents of the table
         curr_table.clearContents()
 
         # Figure out the data we are using.
         data = {
-            (0, True, False): self.search_data_PS,
-            (0, False, False): self.ps.get_data_ps(),
-            (1, True, True): self.search_data_local_version,
-            (1, False, True): self.local.get_data_local_version(),
-            (1, True, False): self.search_data_local,
-            (1, False, False): self.local.get_data_local(),
-            (3, True, True): self.search_data_bank_version,
-            (3, False, True): self.local.get_data_bank_version(),
-            (3, True, False): self.search_data_bank,
-            (3, False, False): self.local.get_data_bank(),
-        }[(table_index, search, version)]
+            (self.ui.tab_ps, True, False): self.search_data_PS,
+            (self.ui.tab_ps, False, False): self.ps.get_data_ps(),
+            (self.ui.tab_ls, True, True): self.search_data_local_version,
+            (self.ui.tab_ls, False, True): self.local.get_data_local_version(),
+            (self.ui.tab_ls, True, False): self.search_data_local,
+            (self.ui.tab_ls, False, False): self.local.get_data_local(),
+            (self.ui.tab_bank, True, True): self.search_data_bank_version,
+            (self.ui.tab_bank, False, True): self.local.get_data_bank_version(),
+            (self.ui.tab_bank, True, False): self.search_data_bank,
+            (self.ui.tab_bank, False, False): self.local.get_data_bank(),
+        }[(current_tab, search, version)]
 
         data_length = len(data)
 
@@ -697,8 +704,8 @@ class ZOIALibrarianMain(QMainWindow):
                         title += "\n"
                 btn_title.setText(title.rstrip())
             # Check to see if we are in a version directory.
-            if (table_index == 1 and self.ui.back_btn_local.isEnabled()) or (
-                table_index == 3 and self.ui.back_btn_bank.isEnabled()
+            if (current_tab is self.ui.tab_ls and self.ui.back_btn_local.isEnabled()) or (
+                current_tab is self.ui.tab_bank and self.ui.back_btn_bank.isEnabled()
             ):
                 btn_title.setObjectName("{}_v{}".format(idx, str(data[i]["revision"])))
                 btn_title.setText(
@@ -709,8 +716,8 @@ class ZOIALibrarianMain(QMainWindow):
                 )
             # Check to see if we need to add the version text outside of
             # a version directory to show you can enter one.
-            elif (table_index == 1 and not self.ui.back_btn_local.isEnabled()) or (
-                table_index == 3 and not self.ui.back_btn_bank.isEnabled()
+            elif (current_tab is self.ui.tab_ls and not self.ui.back_btn_local.isEnabled()) or (
+                current_tab is self.ui.tab_bank and not self.ui.back_btn_bank.isEnabled()
             ):
                 if self.local.has_multiple_versions(idx):
                     btn_title.setText(title.rstrip() + "\n[Multiple Versions]")
@@ -720,7 +727,7 @@ class ZOIALibrarianMain(QMainWindow):
             # Connect the button and insert into the table.
             btn_title.toggled.connect(self.display_patch_info)
             btn_title.setFont(self.ui.table_PS.font())
-            if table_index == 1:
+            if current_tab is self.ui.tab_ls:
                 btn_title.setProperty("row", i)
                 btn_title.installEventFilter(self.local)
             curr_table.setCellWidget(i, 0, btn_title)
@@ -741,7 +748,7 @@ class ZOIALibrarianMain(QMainWindow):
                     text_item.setToolTip(full_text)
                 # Can only edit tags/cats in Local Storage View.
                 if (
-                    table_index == 1
+                    current_tab is self.ui.tab_ls
                     and not self.ui.back_btn_local.isEnabled()
                     and self.local.has_multiple_versions(idx)
                 ):
@@ -749,19 +756,19 @@ class ZOIALibrarianMain(QMainWindow):
                 curr_table.setItem(i, j + 1, text_item)
 
             # Text for the header "Date Modified"
-            if table_index == 0 or table_index == 1:
+            if current_tab is self.ui.tab_ps or current_tab is self.ui.tab_ls:
                 date = QTableWidgetItem(data[i]["updated_at"][:10])
                 date.setTextAlignment(Qt.AlignCenter)
                 date.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
                 curr_table.setItem(i, 3, date)
 
             # If we are on tab index 0, we need a "Download" header item.
-            if table_index == 0:
+            if current_tab is self.ui.tab_ps:
                 self.ps.create_dwn_btn(i, idx)
 
             # If we are on tab index 1, we need "Rating", "Export",
             # and "Delete" header items.
-            if table_index == 1:
+            if current_tab is self.ui.tab_ls:
                 self.local.create_rating_ticker(i, data[i]["rating"])
                 self.local.create_expt_and_del_btns(
                     btn_title, i, idx, str(data[i]["revision"])
@@ -769,7 +776,7 @@ class ZOIALibrarianMain(QMainWindow):
 
             # Numerical rating for "Rating" header, which is
             # different in the Folders tab (non-editable).
-            if table_index == 3:
+            if current_tab is self.ui.tab_bank:
                 index = "rating"
                 try:
                     if data[i][index] < 0 or data[i][index] > 5:
@@ -788,7 +795,7 @@ class ZOIALibrarianMain(QMainWindow):
 
         # Also set the title size and resize the columns.
         # Only use defaults if pref.json doesn't exist.
-        if table_index == 0 and self.ps_sizes is None:
+        if current_tab is self.ui.tab_ps and self.ps_sizes is None:
             curr_table.resizeColumnsToContents()
             curr_table.setColumnWidth(0, self.width() * 0.165)
             curr_table.setColumnWidth(1, self.width() * 0.135)
@@ -804,7 +811,7 @@ class ZOIALibrarianMain(QMainWindow):
                 "split_right": self.ui.splitter_PS.sizes()[1],
             }
 
-        elif table_index == 1 and self.local_sizes is None:
+        elif current_tab is self.ui.tab_ls and self.local_sizes is None:
             curr_table.resizeColumnsToContents()
             curr_table.setColumnWidth(0, self.width() * 0.165)
             curr_table.setColumnWidth(1, self.width() * 0.125)
@@ -825,7 +832,7 @@ class ZOIALibrarianMain(QMainWindow):
                 "split_bottom": self.ui.splitter_local_hori.sizes()[1],
             }
 
-        elif table_index == 2 and self.sd_sizes is None:
+        elif current_tab is self.ui.tab_sd and self.sd_sizes is None:
             curr_table.resizeColumnsToContents()
             curr_table.setColumnWidth(0, self.width() * 0.25)
             curr_table.setColumnWidth(1, self.width() * 0.125)
@@ -845,7 +852,7 @@ class ZOIALibrarianMain(QMainWindow):
                 "split_right": self.ui.splitter_sd_vert.sizes()[1],
             }
 
-        elif table_index == 3 and self.bank_sizes is None:
+        elif current_tab is self.ui.tab_bank and self.bank_sizes is None:
             curr_table.resizeColumnsToContents()
             curr_table.setColumnWidth(0, self.width() * 0.16)
             curr_table.setColumnWidth(1, self.width() * 0.11)
@@ -959,18 +966,21 @@ class ZOIALibrarianMain(QMainWindow):
         Currently triggered via a radio button selection.
         """
 
+        current_tab = self.ui.tabs.currentWidget()
+        if current_tab not in (self.ui.tab_ps, self.ui.tab_ls, self.ui.tab_bank):
+            return
         skip = False
 
         # The "sender" here is every radio button, so we need to see
         # which one is actually checked.
         if self.sender().isChecked():
             if (
-                (self.ui.tabs.currentIndex() == 1 or self.ui.tabs.currentIndex() == 3)
+                current_tab in (self.ui.tab_ls, self.ui.tab_bank)
                 and "_" not in self.sender().objectName()
                 and self.local.has_multiple_versions(self.sender().objectName())
             ):
                 # We are pointing to a version directory.
-                self.display_patch_versions(self.ui.tabs.currentIndex() == 1)
+                self.display_patch_versions(current_tab is self.ui.tab_ls)
                 return
             # Get the name/version (if applicable).
             name = self.sender().objectName()
@@ -980,7 +990,7 @@ class ZOIALibrarianMain(QMainWindow):
             curr_browser = None
             # Special case, we are on the PS tab. We have a rolling patch cache
             # to reference so a user can't log multiple views on a patch.
-            if self.ui.tabs.currentIndex() == 0:
+            if current_tab is self.ui.tab_ps:
                 curr_browser = self.ui.text_browser_PS
                 content = None
                 # Try to find the selected item in the patch cache.
@@ -1014,7 +1024,7 @@ class ZOIALibrarianMain(QMainWindow):
             else:
                 # Get the context.
                 viz_browser = None
-                if self.ui.tabs.currentIndex() == 1:
+                if current_tab is self.ui.tab_ls:
                     curr_browser = self.ui.text_browser_local
                     viz_browser = self.ui.page_label
                     self.ui.update_patch_notes.setEnabled(True)
@@ -1023,7 +1033,7 @@ class ZOIALibrarianMain(QMainWindow):
                         # Only enable for single version patches.
                         self.ui.upload_patch.setEnabled(True)
                     self.ui.text_browser_viz.setText("")
-                elif self.ui.tabs.currentIndex() == 3:
+                elif current_tab is self.ui.tab_bank:
                     curr_browser = self.ui.text_browser_bank
                 patch_dir = os.path.join(self.path, name)
 
@@ -1229,13 +1239,13 @@ class ZOIALibrarianMain(QMainWindow):
         """
 
         # Case 1: PS tab
-        if self.ui.tabs.currentIndex() == 0 and self.ui.searchbar_PS.text() != "":
+        if self.ui.tabs.currentWidget() is self.ui.tab_ps and self.ui.searchbar_PS.text() != "":
             self.search_data_PS = util.search_patches(
                 self.ps.get_data_ps(), self.ui.searchbar_PS.text()
             )
             self.set_data(True)
         # Case 2: Local tab
-        elif self.ui.tabs.currentIndex() == 1 and self.ui.searchbar_local.text() != "":
+        elif self.ui.tabs.currentWidget() is self.ui.tab_ls and self.ui.searchbar_local.text() != "":
             # Case 2.1: No version
             # TODO: combine search results by adding the local + versions
             if not self.ui.back_btn_local.isEnabled():
@@ -1250,7 +1260,7 @@ class ZOIALibrarianMain(QMainWindow):
                 )
                 self.set_data(True, True)
         # Case 3: Bank tab
-        elif self.ui.tabs.currentIndex() == 3 and self.ui.searchbar_bank.text() != "":
+        elif self.ui.tabs.currentWidget() is self.ui.tab_bank and self.ui.searchbar_bank.text() != "":
             # Case 3.1: No version
             if not self.ui.back_btn_bank.isEnabled():
                 self.search_data_bank = util.search_patches(
@@ -1304,7 +1314,7 @@ class ZOIALibrarianMain(QMainWindow):
             else:
                 curr_sort = self.prev_sort
 
-        table_index = self.ui.tabs.currentIndex()
+        current_tab = self.ui.tabs.currentWidget()
 
         # Determine the context in which to perform the sort.
         # Case 1: A user forces a reload of the PS patch list.
@@ -1316,12 +1326,12 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data(self.ui.searchbar_PS.text() != "")
         # Case 2: Sorting on the PatchStorage tab.
         # ->Case 2.1: Sorting on the PS tab with the search bar empty.
-        elif table_index == 0 and self.ui.searchbar_PS.text() == "":
+        elif current_tab is self.ui.tab_ps and self.ui.searchbar_PS.text() == "":
             util.sort_metadata(curr_sort[0], self.ps.get_data_ps(), curr_sort[1])
             self.set_data()
         # ->Case 2.2: Sorting on the PS tab with the search bar containing
         #             text.
-        elif table_index == 0 and self.ui.searchbar_PS.text() != "":
+        elif current_tab is self.ui.tab_ps and self.ui.searchbar_PS.text() != "":
             if self.search_data_PS is None:
                 self.search_data_PS = self.ps.get_data_ps()
             util.sort_metadata(curr_sort[0], self.search_data_PS, curr_sort[1])
@@ -1330,7 +1340,7 @@ class ZOIALibrarianMain(QMainWindow):
         # ->Case 3.1: Sorting on the Local tab, no version, and an empty
         #             search bar
         elif (
-            table_index == 1
+            current_tab is self.ui.tab_ls
             and self.ui.searchbar_local.text() == ""
             and not self.ui.back_btn_local.isEnabled()
         ):
@@ -1338,7 +1348,7 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data()
         # ->Case 3.2: Local tab, no version, text in the search bar.
         elif (
-            table_index == 1
+            current_tab is self.ui.tab_ls
             and self.ui.searchbar_local.text() != ""
             and not self.ui.back_btn_local.isEnabled()
         ):
@@ -1348,7 +1358,7 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data(True)
         # ->Case 3.3: Local tab, it is a version, no text in the search bar.
         elif (
-            table_index == 1
+            current_tab is self.ui.tab_ls
             and self.ui.searchbar_local.text() == ""
             and self.ui.back_btn_local.isEnabled()
         ):
@@ -1357,7 +1367,7 @@ class ZOIALibrarianMain(QMainWindow):
         # ->Case 3.4: Local tab, it is a version, and text is in the search
         #             bar.
         elif (
-            table_index == 1
+            current_tab is self.ui.tab_ls
             and self.ui.searchbar_local.text() != ""
             and self.ui.back_btn_local.isEnabled()
         ):
@@ -1369,7 +1379,7 @@ class ZOIALibrarianMain(QMainWindow):
         # ->Case 4.1: Sorting on the Folders tab, no version, and an empty search
         #             bar.
         elif (
-            table_index == 3
+            current_tab is self.ui.tab_bank
             and self.ui.searchbar_bank.text() == ""
             and not self.ui.back_btn_bank.isEnabled()
         ):
@@ -1377,7 +1387,7 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data()
         # ->Case 4.2: Bank tab, no version, text in the search bar.
         elif (
-            table_index == 3
+            current_tab is self.ui.tab_bank
             and self.ui.searchbar_bank.text() != ""
             and not self.ui.back_btn_bank.isEnabled()
         ):
@@ -1387,7 +1397,7 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data(True)
         # ->Case 4.3: Bank tab, it is a version, no text in the search bar.
         elif (
-            table_index == 3
+            current_tab is self.ui.tab_bank
             and self.ui.searchbar_bank.text() == ""
             and self.ui.back_btn_bank.isEnabled()
         ):
@@ -1395,7 +1405,7 @@ class ZOIALibrarianMain(QMainWindow):
             self.set_data(version=True)
         # ->Case 4.4: Bank tab, it is a version, and text is in the search bar.
         elif (
-            table_index == 3
+            current_tab is self.ui.tab_bank
             and self.ui.searchbar_bank.text() != ""
             and self.ui.back_btn_bank.isEnabled()
         ):
@@ -1433,10 +1443,10 @@ class ZOIALibrarianMain(QMainWindow):
             # Reload the tables if we are currently displaying them.
             self.tab_switch()
             # if (
-            #     self.ui.tabs.currentIndex() == 1
+            #     self.ui.tabs.currentWidget() is self.ui.tab_ls
             #     and not self.ui.back_btn_local.isEnabled()
             # ) or (
-            #     self.ui.tabs.currentIndex() == 3
+            #     self.ui.tabs.currentWidget() is self.ui.tab_bank
             #     and not self.ui.back_btn_bank.isEnabled()
             # ):
             #     self.local.get_local_patches()
@@ -1769,9 +1779,9 @@ class ZOIALibrarianMain(QMainWindow):
         self.msg.setDetailedText("")
         self.tab_switch()
         # if (
-        #     self.ui.tabs.currentIndex() == 1 and not self.ui.back_btn_local.isEnabled()
+        #     self.ui.tabs.currentWidget() is self.ui.tab_ls and not self.ui.back_btn_local.isEnabled()
         # ) or (
-        #     self.ui.tabs.currentIndex() == 3 and not self.ui.back_btn_bank.isEnabled()
+        #     self.ui.tabs.currentWidget() is self.ui.tab_bank and not self.ui.back_btn_bank.isEnabled()
         # ):
         #     # Reload the table to show the new patches.
         #     self.local.get_local_patches()
@@ -1872,9 +1882,9 @@ class ZOIALibrarianMain(QMainWindow):
             self.last_folder_json = None
         self.tab_switch()
         # if (
-        #     self.ui.tabs.currentIndex() == 1 and not self.ui.back_btn_local.isEnabled()
+        #     self.ui.tabs.currentWidget() is self.ui.tab_ls and not self.ui.back_btn_local.isEnabled()
         # ) or (
-        #     self.ui.tabs.currentIndex() == 3 and not self.ui.back_btn_bank.isEnabled()
+        #     self.ui.tabs.currentWidget() is self.ui.tab_bank and not self.ui.back_btn_bank.isEnabled()
         # ):
         #     # Reload the table to show the new patches.
         #     self.local.get_local_patches()
@@ -1928,30 +1938,30 @@ class ZOIALibrarianMain(QMainWindow):
             if e.type() == QEvent.KeyRelease:
                 if (
                     self.ui.searchbar_local.text() == ""
-                    and self.ui.tabs.currentIndex() == 1
+                    and self.ui.tabs.currentWidget() is self.ui.tab_ls
                     and not self.ui.back_btn_local.isEnabled()
                 ):
                     self.local.get_local_patches()
                 elif (
                     self.ui.searchbar_PS.text() == ""
-                    and self.ui.tabs.currentIndex() == 0
+                    and self.ui.tabs.currentWidget() is self.ui.tab_ps
                 ):
                     self.sort_and_set()
                 elif (
                     self.ui.searchbar_local.text() == ""
-                    and self.ui.tabs.currentIndex() == 1
+                    and self.ui.tabs.currentWidget() is self.ui.tab_ls
                     and self.ui.back_btn_local.isEnabled()
                 ):
                     self.local.get_version_patches(True)
                 elif (
                     self.ui.searchbar_bank.text() == ""
-                    and self.ui.tabs.currentIndex() == 3
+                    and self.ui.tabs.currentWidget() is self.ui.tab_bank
                     and not self.ui.back_btn_bank.isEnabled()
                 ):
                     self.local.get_local_patches()
                 elif (
                     self.ui.searchbar_bank.text() == ""
-                    and self.ui.tabs.currentIndex() == 3
+                    and self.ui.tabs.currentWidget() is self.ui.tab_bank
                     and self.ui.back_btn_bank.isEnabled()
                 ):
                     self.local.get_version_patches(False)
@@ -2010,11 +2020,41 @@ class ZOIALibrarianMain(QMainWindow):
             mapping[os.path.abspath(path)] = ps_metadata_id
         return True, mapping
 
+    def _open_midi_test(self):
+        patch = self.local.get_viz() if self.ui.tabs.currentWidget() is self.ui.tab_ls else None
+        self.show_midi_test(patch)
+
+    def show_midi_test(self, patch):
+        self._show_live_editor()
+        self.live_editor.show_midi_test(patch)
+
+    def read_patch_from_zoia(self, editor=None):
+        if not self.live_editor.has_patch_connection:
+            self._show_live_editor()
+        self.live_editor.read_from_zoia(origin=editor)
+
+    def send_patch_to_zoia(self, name, image, editor=None):
+        backup_directory = Path(self.path) / "Editor" / "MIDI Backups"
+        if not self.live_editor.has_patch_connection:
+            self._show_live_editor()
+        self.live_editor.send_to_zoia(PatchUpload(name, image, backup_directory), origin=editor)
+
+    def _show_live_editor(self):
+        self.ui.tabs.setCurrentWidget(self.live_editor)
+        self.raise_()
+        self.activateWindow()
+
     def closeEvent(self, event):
         """Override the default close operation so certain application
         settings can be saved.
         """
 
+        if self.live_editor.installing_packages:
+            event.ignore()
+            QMessageBox.information(self, "Installing ZoiB packages",
+                                    "Keep ZOIA connected and wait for the transfer to finish before quitting.")
+            return
+        self.live_editor.shutdown()
         if not self._library_imported:
             self.util.save_pref(
                 self.width(), self.height(), self.sd.get_sd_root(), self.sd.get_export_path(), self.path
@@ -2025,8 +2065,6 @@ class ZOIALibrarianMain(QMainWindow):
         Currently triggered via a menu action.
         """
 
-        # Save application settings and then exit.
-        self.closeEvent(None)
         self.close()
 
 

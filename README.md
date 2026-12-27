@@ -21,9 +21,10 @@ Neither the developers nor Empress Effects, Inc. are liable for any issues cause
 modification of this application. By installing the application you agree to these terms.
 
 ## How to Install
-Application can be installed in one of two ways:
 - For general users - Use the pre-bundled build; available on Mac and Windows here:
 https://github.com/meanmedianmoge/zoia_lib/releases/latest.
+
+- For Linux x86-64 - [Build the experimental Flatpak](tools/flatpak/README.md) from this checkout, including MIDI and the ZoiB Live Editor library.
 
 - For developers/contributors - Build from source; requires Python 3.11+.
     ```
@@ -48,10 +49,9 @@ https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 - Version 2.1 video: https://www.youtube.com/watch?v=VkhidyALOXM
 - Version 2.2 video: https://www.youtube.com/watch?v=IEwjAuaVA1I
 - You'll find the following in `documentation`: <br>
-    - Current version of the user manual
-    - Overall changelog - lists new features, bug fixes, and known issues for each release
+    - [User manual](documentation/User%20Manual.pdf)
+    - [Changelog](documentation/Changelog.txt)
     - Initial app frameworks and discussions among the dev team
-    - Binary format (updated by marcuslupinus, thanks!)
 
 ## Features
 - Browse PatchStorage uploads and local patches
@@ -62,6 +62,9 @@ https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 - Version control and patch merging
 - Create and modify patches with the patch editor
 - Preview patches with the patch visualizer
+- Test ZOIA MIDI connections (starred CCs, tempo, and bypass)
+- Read and send the active patch over MIDI with ZoiB
+- Install alternate firmware(s) with custom modules and options
 - Expose the internal routing and connections with the patch expander
 - View and edit patch notes
 - Customized category and tag labels for all patches
@@ -80,6 +83,7 @@ either fork or clone the repo to get started. Some useful tools include:
 
 ## Authors
 - Mike Moger - app owner, primary dev
+- zevv - zoib base and sdk
 - John Breton - primary dev up to Beta 3 release
 - djigneo/apparent1 - binary decoding and testing
 - Sranderley - binary encoding

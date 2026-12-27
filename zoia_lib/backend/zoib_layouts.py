@@ -1,0 +1,120 @@
+"""Resolve custom module defaults and conditional jacks without changing the pedal."""
+import json
+
+from zoia_lib.backend.patch_binary import ZOIB_MODULE_ID
+from zoia_lib.backend.utilities import meipass
+
+
+def active_blocks(layout, options):
+    blocks = {}
+    for index, jack in enumerate(layout["jacks"]):
+        if jack.get("mask") and not (jack["mask"] & (1 << options[jack["when"]])):
+            continue
+        blocks[f"{jack['name']} [{index}]"] = {
+            "position": index, "type": jack["type"], "isParam": jack["type"] == "cv_in",
+        }
+    return blocks
+
+
+def matching_layouts(catalog, modules):
+    """The device decides membership. Reject incompatible local definitions."""
+    try:
+        with open(meipass("zoia_lib/common/schemas/ZoiBLayouts.json")) as source:
+            definitions = json.load(source)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    matched = {}
+    for fid, entry in catalog.items():
+        layout = definitions.get(str(fid))
+        if not layout or layout["name"] != entry["name"]:
+            continue
+        if layout["options"] != [list(pair) for pair in entry["options"]]:
+            continue
+        for module in modules:
+            if module.get("function_id") != fid:
+                continue
+            options = module["options_binary"]
+            if (not module.get("zoib_jacks") or module["size_of_saveable_data"]
+                    or any(options[i] >= len(values) for i, (_, values) in enumerate(entry["options"]))
+                    or active_blocks(layout, options) != module["blocks"]):
+                break
+        else:
+            matched[fid] = layout
+    return matched
+
+
+def _knobs(blocks):
+    return sorted(b["position"] for b in blocks.values() if b["isParam"])
+
+
+def _configure(module, layout, options):
+    # File order is the order of enabled CV inputs, including gaps in jack IDs.
+    old = dict(zip(_knobs(module["blocks"]), module["parameters_raw"]))
+    blocks = active_blocks(layout, options)
+    raw = [old.get(i, layout["jacks"][i]["default"]) for i in _knobs(blocks)]
+    return dict(module, blocks=blocks, params=len(raw), size=14 + len(raw),
+                options_binary=options, parameters_raw=raw,
+                parameters={f"param_{i}": round(v / 65535, 2) for i, v in enumerate(raw)})
+
+
+def new_custom_module(fid, entry, layout, override=None):
+    options = [0] * 8
+    options[:len(layout["defaults"])] = layout["defaults"]
+    options[7] = fid
+    module = dict(mod_idx=ZOIB_MODULE_ID, function_id=fid, type=entry["name"], name="",
+                  category="Custom", cpu=0, color="Blue", page=0, version=0,
+                  size_of_saveable_data=0, saved_data=[], options={}, blocks={},
+                  parameters_raw=[], connections=[], starred=[], zoib_jacks=True,
+                  zoib_options=entry["options"])
+    if isinstance(override, dict) and override.get("layout") == layout:
+        values = override.get("values")
+        raw = override.get("parameters_raw")
+        if (isinstance(values, list) and len(values) == len(layout["options"])
+                and all(isinstance(v, int) and 0 <= v < len(spec[1])
+                        for v, spec in zip(values, layout["options"]))
+                and isinstance(raw, list) and all(isinstance(v, int) and 0 <= v <= 65535 for v in raw)
+                and isinstance(override.get("color"), str)):
+            candidate = values + options[len(values):]
+            blocks = active_blocks(layout, candidate)
+            if len(raw) == len(_knobs(blocks)):
+                module.update(color=override["color"], blocks=blocks, parameters_raw=raw)
+                options = candidate
+    return _configure(module, layout, options)
+
+
+def change_option(module, layout, option, value, index, connections):
+    """Stage the entire edit before committing any cable or module changes."""
+    options = list(module["options_binary"])
+    if not 0 <= option < len(layout["options"]) or not 0 <= value < len(layout["options"][option][1]):
+        raise ValueError("Invalid module option.")
+    options[option] = value
+    updated = _configure(module, layout, options)
+    return remap_custom_connections(module, updated, layout, index, connections)
+
+
+def remap_custom_connections(module, updated, layout, index, connections):
+    for name in module.get("starred_params", ()):
+        if name not in updated["blocks"]:
+            raise ValueError(f"Unstar {name} before removing this patch point.")
+
+    # Some layouts expose the same output at a different file index.
+    def identity(jack):
+        spec = layout["jacks"][jack]
+        return spec["name"], spec["type"]
+
+    old = [b["position"] for b in module["blocks"].values()]
+    new = [b["position"] for b in updated["blocks"].values()]
+    wires = []
+    for original in connections:
+        wire = original.copy()
+        for endpoint, raw in (("source", "source_block_raw"), ("destination", "dest_block_raw")):
+            number, jack = map(int, wire[endpoint].split("."))
+            if number != index or jack in new:
+                continue
+            matches = [j for j in new if identity(j) == identity(jack)]
+            if len(matches) != 1 or sum(identity(j) == identity(jack) for j in old) != 1:
+                raise ValueError(f"Disconnect {identity(jack)[0]} before removing this patch point.")
+            wire[endpoint] = f"{index}.{matches[0]}"
+            wire[raw] = matches[0]
+        wires.append(wire)
+    return updated, wires

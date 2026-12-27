@@ -1,3 +1,22 @@
+Version 2.3 (January 2027)
+
+New Features
+- Added the Live Editor tab with MIDI port selection, an incoming MIDI monitor, and controls for starred CCs, bypass, and clock.
+- Added a Getting Started guide to Live Editor, Help and MIDI. It checks for libzoib, verifies the ZoiB 2.5.0 download and prepares SD files for live editing.
+- Desktop builds now include libzoib for live patch transfers. No separate computer-side library installation is required.
+- Live Editor checks ZoiB firmware and active packages when both MIDI ports connect. It identifies missing packages and incompatible MIDI protocols.
+- Include Panel and SdMIDI in the six required Live Editor packages. Getting Started exposes the original ZIP, SD files and optional modules separately. The MIDI installers now show the download source.
+- Install missing Live Editor packages over MIDI for the current session or save verified updates directly to the inserted SD card. Librarian backs up files before replacement.
+- Read the active ZoiB patch into a new editor window, including unsaved pedal edits.
+- Send an editor patch to ZoiB after Librarian saves a native backup and confirms the target slot. Use Save on the pedal to store the transferred patch.
+
+Fixes
+- Improved firmware 5.41 compatibility when encoding editor patches. New modules get native state defaults, and imported module state and Euroburo panel positions are preserved.
+- Corrected starred CC decoding, Tap to CV parameter order, and ADSR block layout when sustain and release are disabled.
+- Startup continues when the online version check is unavailable.
+
+_________________________________________
+
 Version 2.2 (November 2026)
 
 New Features

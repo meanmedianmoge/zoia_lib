@@ -36,9 +36,18 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QMimeData
 from PySide6.QtGui import QDrag
 from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
-from zoia_lib.backend.patch_binary import PatchBinary
+from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID
 from zoia_lib.backend.patch_encode import PatchEncoder
+from zoia_lib.backend.zoib_layouts import (
+    change_option, matching_layouts, new_custom_module, remap_custom_connections,
+)
+from zoia_lib.backend.stock_state import default_stock_state
 from zoia_lib.backend.utilities import exit_after, meipass
+
+MODULE_TREE_ROLE = Qt.UserRole + 1
+
+# Stock 5.41 descriptors use version 0 except these module types.
+STOCK_MODULES_AT_VERSION_ONE = {6, 49, 59, 106}
 
 class EditorButton(QPushButton):
     def __init__(self, *args, **kwargs):
@@ -108,7 +117,10 @@ class PageLayoutCell(QLabel):
 
 class PatchBuilderEditor(QMainWindow):
     """Separate window for building a patch by selecting modules and configuring them."""
-    def __init__(self, msg=None, save=None, window=None, patch_dict=None, patch_id=None, on_close=None):
+    def __init__(
+        self, msg=None, save=None, window=None, patch_dict=None, patch_id=None, on_close=None,
+        *, from_device=False,
+    ):
         super().__init__(window)
         self.setWindowTitle("Patch Builder - New Patch")
         self.resize(1300, 1300)
@@ -117,6 +129,11 @@ class PatchBuilderEditor(QMainWindow):
         self.window = window
         self.patch_dict = patch_dict  # For editing existing patches
         self.patch_id = patch_id
+        self.from_device = from_device
+        self.zoib_catalog = (patch_dict or {}).get("zoib_catalog", {})
+        self.zoib_layouts = matching_layouts(
+            self.zoib_catalog, (patch_dict or {}).get("modules", [])
+        ) if self.zoib_catalog else {}
         self.on_close = on_close
         self._refreshed = False
         self.param_controls = {}  # Store references to parameter sliders/spinboxes
@@ -157,10 +174,10 @@ class PatchBuilderEditor(QMainWindow):
             category = mod.get("category", "Uncategorized")
             if category not in categories:
                 categories[category] = QTreeWidgetItem([category])
-                categories[category].setData(0, 1, "category")
+                categories[category].setData(0, MODULE_TREE_ROLE, "category")
                 self.module_list.addTopLevelItem(categories[category])
             child = QTreeWidgetItem([mod["name"]])
-            child.setData(0, 1, mod_id)
+            child.setData(0, MODULE_TREE_ROLE, mod_id)
             child.setToolTip(0, self._module_tooltip(mod_id, mod["name"]))
             categories[category].addChild(child)
         # self.module_list.expandAll()
@@ -168,7 +185,7 @@ class PatchBuilderEditor(QMainWindow):
         module_list_layout.addWidget(self.module_search)
         module_list_layout.addWidget(self.module_list)
         self.supermodule_category = QTreeWidgetItem(["Supermodules"])
-        self.supermodule_category.setData(0, 1, "supermodule_category")
+        self.supermodule_category.setData(0, MODULE_TREE_ROLE, "supermodule_category")
         self.module_list.addTopLevelItem(self.supermodule_category)
         self.add_module_btn = EditorButton("Add Module to Patch →")
         module_list_layout.addWidget(self.add_module_btn)
@@ -230,6 +247,18 @@ class PatchBuilderEditor(QMainWindow):
         self.toggle_page_layout_btn = EditorButton("Show Page Layout")
         self.export_btn = EditorButton("Export Patch")
         bottom_layout.addStretch()
+        if hasattr(self.window, "show_midi_test"):
+            midi_test = EditorButton("MIDI Test…")
+            midi_test.clicked.connect(self._open_midi_test)
+            bottom_layout.addWidget(midi_test)
+        if hasattr(self.window, "read_patch_from_zoia"):
+            read_from_zoia = EditorButton("Read From ZOIA")
+            read_from_zoia.clicked.connect(lambda: self.window.read_patch_from_zoia(self))
+            bottom_layout.addWidget(read_from_zoia)
+        if hasattr(self.window, "send_patch_to_zoia"):
+            send_to_zoia = EditorButton("Send to ZOIA")
+            send_to_zoia.clicked.connect(self._send_to_zoia)
+            bottom_layout.addWidget(send_to_zoia)
         bottom_layout.addWidget(self.toggle_routing_btn)
         bottom_layout.addWidget(self.toggle_page_layout_btn)
         bottom_layout.addWidget(self.export_btn)
@@ -267,20 +296,64 @@ class PatchBuilderEditor(QMainWindow):
             self._init_new_patch_defaults()
 
         self._load_supermodules()
+        catalog = self.zoib_catalog
+        if catalog:
+            group = QTreeWidgetItem(["Custom Modules"])
+            self.module_list.addTopLevelItem(group)
+            for fid, entry in sorted(catalog.items(), key=lambda pair: pair[1]["name"].casefold()):
+                self.module_index[f"zoib:{fid}"] = {"name": entry["name"], "cpu": 0, "min_blocks": 1}
+                child = QTreeWidgetItem([entry["name"]])
+                child.setToolTip(0, f"Function ID {fid}")
+                child.setData(0, Qt.UserRole, fid)
+                group.addChild(child)
+            self.module_list.currentItemChanged.connect(self._show_catalog_entry)
+
+    def _show_catalog_entry(self, item, previous):
+        fid = item.data(0, Qt.UserRole) if item and item.data(0, MODULE_TREE_ROLE) is None else None
+        self.add_module_btn.setEnabled(fid is None or fid in self.zoib_layouts)
+        if fid is None:
+            if previous and previous.data(0, MODULE_TREE_ROLE) is None:
+                self.on_module_selected()
+            return
+        self.selected_list.setCurrentRow(-1)
+        entry = self.zoib_catalog[fid]
+        self._reset_details_container()
+        lines = [entry["name"], ""]
+        for name, choices in entry["options"]:
+            lines.append(f"{name} · {', '.join(choices)}")
+        if fid in self.zoib_layouts:
+            lines.append("\nAdd this module to edit its options and connections locally.")
+        else:
+            lines.append("\nNo matching layout. Only existing instances can be viewed or duplicated.")
+        details = QLabel()
+        details.setToolTip(item.toolTip(0))
+        details.setTextFormat(Qt.PlainText)
+        details.setText("\n".join(lines))
+        details.setWordWrap(True)
+        details.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.details_layout.addWidget(details)
+        self.details_layout.addStretch()
 
     def add_selected_module(self):
         item = self.module_list.currentItem()
         if not item:
             return
-        mod_id = item.data(0, 1)
-        if mod_id in ("category", "supermodule_category") or mod_id is None:
+        mod_id = item.data(0, MODULE_TREE_ROLE)
+        if mod_id is None:
+            fid = item.data(0, Qt.UserRole)
+            if fid not in self.zoib_layouts:
+                return
+            mod_id = f"zoib:{fid}"
+            config = new_custom_module(fid, self.zoib_catalog[fid], self.zoib_layouts[fid],
+                                       self.module_overrides.get(mod_id))
+        elif mod_id in ("category", "supermodule_category"):
             return
-        if mod_id == "supermodule":
+        elif mod_id == "supermodule":
             self._add_supermodule_from_tree(item)
             return
-        # For now, just add with default config
+        else:
+            config = self._default_module_config(mod_id)
         insert_row = len(self.selected_modules)
-        config = self._default_module_config(mod_id)
         self._assign_module_position(config, mod_id=mod_id)
         self.selected_modules.append((mod_id, config))
         self.selected_list.addItem(self._build_selected_list_item(mod_id, config))
@@ -388,7 +461,7 @@ class PatchBuilderEditor(QMainWindow):
 
     def _open_module_tree_context_menu(self, pos):
         item = self.module_list.itemAt(pos)
-        if item is None or item.data(0, 1) != "supermodule":
+        if item is None or item.data(0, MODULE_TREE_ROLE) != "supermodule":
             return
         super_index = item.data(0, Qt.UserRole)
         if super_index is None or super_index < 0 or super_index >= len(self.supermodules):
@@ -569,7 +642,7 @@ class PatchBuilderEditor(QMainWindow):
 
     def delete_selected_supermodule(self):
         item = self.module_list.currentItem()
-        if not item or item.data(0, 1) != "supermodule":
+        if not item or item.data(0, MODULE_TREE_ROLE) != "supermodule":
             return
         super_index = item.data(0, Qt.UserRole)
         if super_index is None or super_index < 0 or super_index >= len(self.supermodules):
@@ -818,7 +891,7 @@ class PatchBuilderEditor(QMainWindow):
                 name = name.strip()
             entry = QTreeWidgetItem([name])
             entry.setText(0, name)
-            entry.setData(0, 1, "supermodule")
+            entry.setData(0, MODULE_TREE_ROLE, "supermodule")
             entry.setData(0, Qt.UserRole, idx)
             entry.setToolTip(0, self._supermodule_tooltip(item, name))
             self.supermodule_category.addChild(entry)
@@ -893,7 +966,7 @@ class PatchBuilderEditor(QMainWindow):
 
     def _update_supermodule_controls(self):
         item = self.module_list.currentItem()
-        is_supermodule = bool(item) and item.data(0, 1) == "supermodule"
+        is_supermodule = bool(item) and item.data(0, MODULE_TREE_ROLE) == "supermodule"
         self.supermodule_delete_btn.setEnabled(is_supermodule)
 
     def on_module_selected(self):
@@ -919,15 +992,21 @@ class PatchBuilderEditor(QMainWindow):
         display_name = self._module_display_name(mod_id, config)
         # Module info header
         if display_name and display_name != module_type:
-            info_text = f"<b>{display_name} [{module_type}]</b>"
+            info_text = f"<b>{html.escape(display_name)} [{html.escape(module_type)}]</b>"
         else:
-            info_text = f"<b>{module_type}</b>"
+            info_text = f"<b>{html.escape(module_type)}</b>"
         info_label = QLabel(info_text)
         info_label.setToolTip(self._module_tooltip(mod_id, module_type))
         self.details_layout.addWidget(info_label)
 
-        # CPU info
-        cpu_label = QLabel(f"CPU: {mod['cpu']}")
+        custom = config.get("mod_idx") == ZOIB_MODULE_ID
+        editable = not custom or config["function_id"] in self.zoib_layouts
+        if custom:
+            points = [f"Function ID {config['function_id']}"]
+            for name, block in sorted(config["blocks"].items(), key=lambda item: item[1]["position"]):
+                points.append(f"{name} · {block['type'].replace('_', ' ').upper()}")
+            info_label.setToolTip(html.escape("\n".join(points)).replace("\n", "<br>"))
+        cpu_label = QLabel("CPU: Unknown" if custom else f"CPU: {mod['cpu']}")
         self.details_layout.addWidget(cpu_label)
 
         override_row = QHBoxLayout()
@@ -935,6 +1014,8 @@ class PatchBuilderEditor(QMainWindow):
         save_override_btn.clicked.connect(lambda: self._save_module_override(mod_id, config))
         reset_btn = EditorButton("Reset to Module Defaults")
         reset_btn.clicked.connect(lambda: self._reset_options(module_index))
+        save_override_btn.setEnabled(editable)
+        reset_btn.setEnabled(editable)
         override_row.addWidget(save_override_btn)
         override_row.addWidget(reset_btn)
         self.details_layout.addLayout(override_row)
@@ -943,7 +1024,14 @@ class PatchBuilderEditor(QMainWindow):
         if options_group:
             self.details_layout.addWidget(options_group)
 
-        params_group = self._build_params_section(mod_id, config, module_index)
+        if not editable:
+            self.details_layout.addWidget(QLabel("Options are read-only without a matching layout."))
+            if not config.get("zoib_jacks"):
+                self.details_layout.addWidget(QLabel("Only connected or starred jacks are known."))
+                self.details_layout.addStretch()
+                return
+
+        params_group = self._build_params_section(mod_id, config, module_index) if editable else None
         if params_group:
             self.details_layout.addWidget(params_group)
 
@@ -972,7 +1060,20 @@ class PatchBuilderEditor(QMainWindow):
             else:  # QDoubleSpinBox
                 normalized_value = value
             
-            config["parameters"][param_name] = normalized_value
+            self._set_parameter(config, param_name, normalized_value)
+
+    def _set_parameter(self, config, name, value):
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            index = self._custom_param_names(config).index(name)
+            config["parameters_raw"][index] = round(value * 65535)
+            name = f"param_{index}"
+        config.setdefault("parameters", {})[name] = value
+
+    @staticmethod
+    def _custom_param_names(config):
+        blocks = config["blocks"]
+        return sorted((name for name, meta in blocks.items() if meta["isParam"]),
+                      key=lambda name: blocks[name]["position"])
 
     def on_parameter_slider_changed(self, value):
         """Handle slider changes and update spinbox in real time."""
@@ -986,7 +1087,7 @@ class PatchBuilderEditor(QMainWindow):
             if "parameters" not in config:
                 config["parameters"] = {}
             normalized_value = value / 100.0
-            config["parameters"][param_name] = normalized_value
+            self._set_parameter(config, param_name, normalized_value)
         
         # Update spinbox without triggering its signal
         control_key = f"{module_index}_{param_name}"
@@ -1008,7 +1109,7 @@ class PatchBuilderEditor(QMainWindow):
             mod_id, config = self.selected_modules[module_index]
             if "parameters" not in config:
                 config["parameters"] = {}
-            config["parameters"][param_name] = value
+            self._set_parameter(config, param_name, value)
         
         # Update slider without triggering its signal
         control_key = f"{module_index}_{param_name}"
@@ -1331,6 +1432,7 @@ class PatchBuilderEditor(QMainWindow):
 
     def export_patch(self):
         patch_dict = self._build_patch_dict()
+        new_document = self.from_device or not self.patch_dict
 
         cpu_total = patch_dict.get("meta", {}).get("cpu")
         if cpu_total is not None and cpu_total >= 100:
@@ -1348,9 +1450,10 @@ class PatchBuilderEditor(QMainWindow):
             if choice != QMessageBox.Ok:
                 return
 
-        if not self.patch_dict:
+        if new_document:
             title, ok = QInputDialog.getText(
-                self, "Patch Title", "Enter a patch title:"
+                self, "Patch Title", "Enter a patch title:",
+                text=patch_dict.get("name", "") if self.from_device else "",
             )
             if not ok or not title.strip():
                 return
@@ -1395,7 +1498,7 @@ class PatchBuilderEditor(QMainWindow):
             QMessageBox.critical(self, "Export Failed", str(e))
             return
 
-        if not self.patch_dict:
+        if new_document:
             timestamp = "{:%Y%m%d%H%M%S}".format(datetime.datetime.now())
             file_base = patch_name.replace(" ", "_")
             patch_id = self.patch_save._generate_patch_id(f"{patch_name}-{timestamp}")
@@ -1478,6 +1581,18 @@ class PatchBuilderEditor(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Export Failed", str(e))
 
+    def _open_midi_test(self):
+        self.window.show_midi_test(self._build_patch_dict())
+
+    def _send_to_zoia(self):
+        try:
+            patch = self._build_patch_dict()
+            image = PatchEncoder().encode(patch, param_order_mode="order", terminate_names=True)
+        except Exception as error:
+            QMessageBox.critical(self, "Could Not Prepare Patch", str(error))
+            return
+        self.window.send_patch_to_zoia(patch["name"], bytes(image), self)
+
     def closeEvent(self, event):
         if self.routing_window and self.routing_window.isVisible():
             self.routing_window.close()
@@ -1504,10 +1619,17 @@ class PatchBuilderEditor(QMainWindow):
         starred = self.patch_dict.get("starred", [])
         for module in self.patch_dict["modules"]:
             mod_id = str(module["mod_idx"])
+            if module["mod_idx"] == ZOIB_MODULE_ID:
+                # Local to this document, never offered in the stock module picker.
+                mod_id = f"zoib:{module['function_id']}"
+                self.module_index[mod_id] = {
+                    "name": module["type"], "cpu": 0, "min_blocks": 1,
+                }
             mod = self.module_index.get(mod_id)
             if mod:
-                self._normalize_options_order(mod_id, module)
-                self._remap_params_from_block_order(mod_id, module)
+                if module["mod_idx"] != ZOIB_MODULE_ID:
+                    self._normalize_options_order(mod_id, module)
+                    self._remap_params_from_block_order(mod_id, module)
                 self._apply_starred_params(mod_id, module, starred)
                 # Store the full module dict from the patch (includes parameters)
                 self.selected_modules.append((mod_id, module))
@@ -1651,7 +1773,14 @@ class PatchBuilderEditor(QMainWindow):
             module["starred_cc"] = starred_cc
 
     def _module_to_patch_format(self, mod_id, position, number, config):
+        if config and config.get("mod_idx") == ZOIB_MODULE_ID:
+            # Keep raw options, parameter precision and saved bytes for the device.
+            module = dict(config, number=number)
+            module.pop("starred_params", None)
+            module.pop("starred_cc", None)
+            return module
         mod = self.module_index[mod_id]
+        module_type = int(mod_id)
         
         # Use edited parameters from config if available
         if config and "parameters" in config:
@@ -1675,27 +1804,30 @@ class PatchBuilderEditor(QMainWindow):
                 if meta.get("isParam") and name not in parameters:
                     parameters[name] = float(self._param_default_value(mod_id, name))
             params_count = len(parameters)
-        if config and "size" in config:
-            module_size = config["size"]
-        else:
-            saved_data_len = 0
-            if config and "saved_data" in config:
-                saved_data_len = len(config["saved_data"])
-            module_size = 14 + params_count + int((saved_data_len + 3) / 4)
+        saved_data = config.get("saved_data", []) if config else []
+        saved_data_size = config.get("size_of_saveable_data", len(saved_data)) if config else 0
+        if saved_data_size == 0:
+            if not saved_data:
+                saved_data = default_stock_state(module_type, options_binary)
+            saved_data_size = len(saved_data)
+        module_size = 14 + params_count + (saved_data_size + 3) // 4
+        default_version = int(module_type in STOCK_MODULES_AT_VERSION_ONE)
         
         # Use config data if available, otherwise use module index
         return {
             "number": number,
             "category": config.get("category", mod["category"]) if config else mod["category"],
-            "mod_idx": int(mod_id),
+            "mod_idx": module_type,
             "name": config.get("name", mod["name"]) if config else mod["name"],
             "cpu": config.get("cpu", mod["cpu"]) if config else mod["cpu"],
             "type": config.get("type", mod["name"]) if config else mod["name"],
             "size": module_size,
-            "size_of_saveable_data": config.get("size_of_saveable_data", 0) if config else 0,
-            "version": config.get("version", 1) if config else 1,
+            "size_of_saveable_data": saved_data_size,
+            "saved_data": saved_data,
+            "version": config.get("version", default_version) if config else default_version,
             "page": config.get("page", 0) if config else 0,
             "position": config.get("position", [position]) if config else [position],
+            **({"panel_key": config["panel_key"]} if config and "panel_key" in config else {}),
             "color": config.get("color", "Blue") if config else "Blue",
             "options": config.get("options", {}) if config else {},
             "options_binary": options_binary,
@@ -1764,6 +1896,10 @@ class PatchBuilderEditor(QMainWindow):
 
         source_block = QComboBox()
         dest_block = QComboBox()
+        for combo in (source_block, dest_block):
+            combo.currentIndexChanged.connect(
+                lambda _, box=combo: box.setToolTip(box.currentData(Qt.ToolTipRole) or "")
+            )
 
         def refresh_source_blocks():
             source_idx = source_combo.currentData()
@@ -1914,6 +2050,8 @@ class PatchBuilderEditor(QMainWindow):
             return
         if source_block is None or dest_block is None:
             return
+        if self._connection_exists(source_mod, source_block, dest_mod, dest_block):
+            return
         if not self._is_valid_connection(
             source_mod, source_block, dest_mod, dest_block
         ):
@@ -2030,6 +2168,8 @@ class PatchBuilderEditor(QMainWindow):
 
         item = QListWidgetItem(label)
         tooltip = self._module_tooltip(mod_id, module_type)
+        if config and config.get("mod_idx") == ZOIB_MODULE_ID:
+            tooltip += f"<br>Function ID {config['function_id']}"
         if custom_name and custom_name != module_type:
             tooltip = f"{tooltip}<br><br>Custom Name: {custom_name}"
         item.setToolTip(tooltip)
@@ -2151,6 +2291,7 @@ class PatchBuilderEditor(QMainWindow):
     def _default_module_config_base(self, mod_id):
         mod_id = str(mod_id)
         mod = self.module_index.get(mod_id, {})
+        version = int(int(mod_id) in STOCK_MODULES_AT_VERSION_ONE)
         options_def = mod.get("options", {})
         options = {}
         options_binary = {}
@@ -2161,12 +2302,13 @@ class PatchBuilderEditor(QMainWindow):
         blocks = mod.get("blocks", {})
         try:
             blocks = self._patch_binary._calc_blocks(
-                {"mod_idx": int(mod_id), "version": 1, "options": options}
+                {"mod_idx": int(mod_id), "version": version, "options": options}
             )
         except Exception:
             blocks = mod.get("blocks", {})
 
         config = {
+            "version": version,
             "options": options,
             "options_binary": options_binary,
             "blocks": blocks,
@@ -2270,6 +2412,11 @@ class PatchBuilderEditor(QMainWindow):
             "options": copy.deepcopy(config.get("options", {})),
             "parameters": copy.deepcopy(config.get("parameters", {})),
         }
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            layout = self.zoib_layouts[config["function_id"]]
+            override = {"color": config["color"], "layout": layout,
+                        "values": config["options_binary"][:len(layout["options"])],
+                        "parameters_raw": list(config["parameters_raw"])}
         self.module_overrides[mod_id] = override
         self._save_module_overrides()
         QMessageBox.information(self, "Default Override Saved", "Module defaults updated.")
@@ -2395,6 +2542,14 @@ class PatchBuilderEditor(QMainWindow):
             return dest_type == "cv_in"
         return False
 
+    @staticmethod
+    def _patch_point_label(config, name):
+        # The full key distinguishes identically named jacks in the patch data.
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            position = config["blocks"][name]["position"]
+            return name.removesuffix(f" [{position}]")
+        return name
+
     def _populate_block_combo(self, combo, mod_id, config, allowed_types=None):
         combo.blockSignals(True)
         combo.clear()
@@ -2416,15 +2571,19 @@ class PatchBuilderEditor(QMainWindow):
         block_entries = [b for b in block_entries if b[0] is not None]
         block_entries.sort(key=lambda x: x[0])
         for pos, name in block_entries:
-            combo.addItem(f"{pos}: {name}", pos)
+            label = self._patch_point_label(config, name)
+            combo.addItem(f"{pos}: {label}", pos)
+            if label != name:
+                combo.setItemData(combo.count() - 1, name, Qt.ToolTipRole)
 
         if combo.count() == 0:
-            if not blocks:
+            if not blocks and config.get("mod_idx") != ZOIB_MODULE_ID:
                 for pos in range(0, 128):
                     combo.addItem(f"{pos}: Block {pos}", pos)
             else:
                 combo.addItem("No valid blocks", None)
                 combo.setEnabled(False)
+        combo.setToolTip(combo.currentData(Qt.ToolTipRole) or "")
         combo.blockSignals(False)
 
     def _build_options_section(self, mod_id, config, module_index):
@@ -2463,7 +2622,11 @@ class PatchBuilderEditor(QMainWindow):
             color_combo.addItem(name.lower(), idx)
             if name == current_color:
                 color_combo.setCurrentIndex(idx)
-        config["color"] = color_names[color_combo.currentIndex()]
+        custom = config.get("mod_idx") == ZOIB_MODULE_ID
+        if not custom:
+            config["color"] = color_names[color_combo.currentIndex()]
+        elif config["function_id"] not in self.zoib_layouts:
+            color_combo.setEnabled(False)
         color_combo.blockSignals(False)
         color_combo.currentIndexChanged.connect(
             lambda idx, mi=module_index, colors=color_names: self._on_color_changed(
@@ -2472,28 +2635,33 @@ class PatchBuilderEditor(QMainWindow):
         )
         option_rows = [(QLabel("color"), color_combo)]
 
-        for opt_name, values in options_def.items():
+        options = config.get("zoib_options", []) if custom else options_def.items()
+        for i, (opt_name, values) in enumerate(options):
             if not isinstance(values, list) or not values:
                 continue
-
-            current_value = config["options"].get(opt_name, values[0])
             combo = QComboBox()
-            combo.blockSignals(True)
             for idx, value in enumerate(values):
                 combo.addItem(str(value), idx)
-                if value == current_value:
-                    combo.setCurrentIndex(idx)
-
-            config["options"][opt_name] = values[combo.currentIndex()]
-            config["options_binary"][opt_name] = combo.currentIndex()
-
-            combo.blockSignals(False)
-            combo.currentIndexChanged.connect(
-                lambda idx, name=opt_name, vals=values, mi=module_index: self._on_option_changed(
-                    mi, name, vals, idx
+            if custom:
+                combo.setCurrentIndex(config["options_binary"][i])
+                combo.setEnabled(config["function_id"] in self.zoib_layouts)
+                combo.currentIndexChanged.connect(
+                    lambda value, option=i: self._change_custom_option(module_index, option, value)
                 )
-            )
-            option_rows.append((QLabel(opt_name), combo))
+            else:
+                current = config["options"].get(opt_name, values[0])
+                combo.setCurrentIndex(values.index(current) if current in values else 0)
+                config["options"][opt_name] = values[combo.currentIndex()]
+                config["options_binary"][opt_name] = combo.currentIndex()
+                combo.currentIndexChanged.connect(
+                    lambda idx, name=opt_name, vals=values, mi=module_index: self._on_option_changed(
+                        mi, name, vals, idx
+                    )
+                )
+            label = QLabel()
+            label.setTextFormat(Qt.PlainText)
+            label.setText(opt_name)
+            option_rows.append((label, combo))
 
         for idx, (label, widget) in enumerate(option_rows):
             row = idx // 2
@@ -2503,6 +2671,33 @@ class PatchBuilderEditor(QMainWindow):
 
         # Reset button moved to top section next to override button.
         return options_group
+
+    def _change_custom_option(self, module_index, option, value):
+        mod_id, config = self.selected_modules[module_index]
+        layout = self.zoib_layouts[config["function_id"]]
+        try:
+            if option is None:
+                fid = config["function_id"]
+                defaults = new_custom_module(fid, self.zoib_catalog[fid], layout)
+                updated = config.copy()
+                for key in ("options_binary", "color", "blocks", "parameters", "parameters_raw", "params", "size"):
+                    updated[key] = defaults[key]
+                updated.pop("header_color_id", None)
+                updated, wires = remap_custom_connections(config, updated, layout, module_index, self.connections)
+                if self.module_overrides.pop(mod_id, None) is not None:
+                    self._save_module_overrides()
+            else:
+                updated, wires = change_option(config, layout, option, value, module_index, self.connections)
+        except ValueError as error:
+            self._refresh_current_details()
+            QMessageBox.warning(self, "Cannot Change Option", str(error))
+            return
+        if self._module_span_length(updated, mod_id) > self._module_span_length(config, mod_id):
+            self._assign_module_position(updated, mod_id, self._module_start_position(config), module_index)
+        self.selected_modules[module_index] = (mod_id, updated)
+        self.connections = wires
+        self._refresh_current_details()
+        self._refresh_routing_view()
 
     def _on_option_changed(self, module_index, option_name, values, index):
         if module_index < 0 or module_index >= len(self.selected_modules):
@@ -2523,7 +2718,8 @@ class PatchBuilderEditor(QMainWindow):
             return
         mod_id, config = self.selected_modules[module_index]
         config["color"] = colors[index]
-        self._refresh_routing_view()
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            config.pop("header_color_id", None)
         self._recalc_module_blocks_and_params(module_index)
         self._refresh_current_details()
         self._refresh_routing_view()
@@ -2532,6 +2728,9 @@ class PatchBuilderEditor(QMainWindow):
         if module_index < 0 or module_index >= len(self.selected_modules):
             return
         mod_id, config = self.selected_modules[module_index]
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            self._change_custom_option(module_index, None, None)
+            return
         self.module_overrides.pop(str(mod_id), None)
         self._save_module_overrides()
         defaults = self._default_module_config_base(mod_id)
@@ -2542,13 +2741,15 @@ class PatchBuilderEditor(QMainWindow):
         config["parameters"] = defaults.get("parameters", {})
         config["params"] = defaults.get("params", config.get("params", 0))
         config["params_auto"] = defaults.get("params_auto", True)
-        config["size_of_saveable_data"] = defaults.get("size_of_saveable_data", 0)
         self._recalc_module_blocks_and_params(module_index)
         self._refresh_current_details()
         self._refresh_routing_view()
 
     def _build_params_section(self, mod_id, config, module_index):
-        if config and "parameters" in config and config["parameters"]:
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            parameters = dict(zip(self._custom_param_names(config),
+                                  (value / 65535 for value in config["parameters_raw"])))
+        elif config and "parameters" in config and config["parameters"]:
             parameters = config["parameters"]
         else:
             parameters = self._default_parameters_from_blocks(mod_id, config)
@@ -2580,7 +2781,11 @@ class PatchBuilderEditor(QMainWindow):
 
         for param_name, param_value in parameters.items():
             param_h_layout = QHBoxLayout()
-            param_label = QLabel(f"{param_name}:")
+            label = self._patch_point_label(config, param_name)
+            param_label = QLabel(f"{label}:")
+            if label != param_name:
+                param_label.setToolTip(param_name)
+            param_label.setTextFormat(Qt.PlainText)
             param_h_layout.addWidget(param_label)
 
             param_slider = QSlider(Qt.Horizontal)
@@ -2667,6 +2872,8 @@ class PatchBuilderEditor(QMainWindow):
         if module_index < 0 or module_index >= len(self.selected_modules):
             return
         mod_id, config = self.selected_modules[module_index]
+        if config.get("mod_idx") == ZOIB_MODULE_ID:
+            return
         if "options" not in config:
             config["options"] = {}
         self._normalize_options_order(mod_id, config)
@@ -3067,11 +3274,12 @@ class PatchBuilderEditor(QMainWindow):
             )
             inp, outp, in_pos, out_pos = [], [], [], []
             for key, param in module["blocks"].items():
-                if "in" in key or param.get("isParam"):
+                direction = param.get("type", "").split("_")[-1]
+                if direction == "in" or (not param.get("type") and ("in" in key or param.get("isParam"))):
                     node.add_input(key, multi_input=True)
                     inp.append(key)
                     in_pos.append(int(param["position"]))
-                elif "out" in key:
+                elif direction == "out" or (not param.get("type") and "out" in key):
                     node.add_output(key)
                     outp.append(key)
                     out_pos.append(int(param["position"]))
@@ -3523,3 +3731,18 @@ class ZOIALibrarianEditor(QMainWindow):
     def _refresh_local_patches(self):
         if self.local:
             self.local.get_local_patches()
+
+    def open_device_patch(self, patch):
+        """Open a patch read over MIDI as a new, unsaved document."""
+        document = PatchBuilderEditor(
+            msg=self.msg,
+            save=self.save,
+            window=self.window,
+            patch_dict=patch,
+            on_close=self._refresh_local_patches,
+            from_device=True,
+        )
+        document.setAttribute(Qt.WA_DeleteOnClose)
+        document.show()
+        document.raise_()
+        document.activateWindow()

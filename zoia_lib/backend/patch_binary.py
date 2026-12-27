@@ -8,6 +8,9 @@ from zoia_lib.common import errors
 with open(meipass("zoia_lib/common/schemas/ModuleIndex.json")) as f:
     mod = json.load(f)
 
+# ZoiB shares one native module type across packages. opt[7] is the function ID.
+ZOIB_MODULE_ID = 250
+
 
 class PatchBinary(Patch):
     """The PatchBinary class is a child of the Patch class. It is
@@ -86,19 +89,30 @@ class PatchBinary(Patch):
         curr_step = 6
         for i in range(int(data[5])):
             size = data[curr_step]
+            module_id = data[curr_step + 1]
+            options_start = (curr_step + 8) * 4
+            option_bytes = list(byt[options_start:options_start + 8])
+            if module_id == ZOIB_MODULE_ID:
+                function_id = option_bytes[7]
+                descriptor = {
+                    "name": f"ZoiB Custom #{function_id}",
+                    "category": "Custom", "cpu": 0, "min_blocks": 1, "options": {},
+                }
+            else:
+                descriptor = mod[str(module_id)]
             page_raw = int(data[curr_step + 3])
             page = page_raw if 0 <= page_raw < self.MAX_PAGES else 0
             curr_module = {
                 "number": i,
-                "category": self._get_module_data(data[curr_step + 1], "category"),
-                "mod_idx": data[curr_step + 1],
+                "category": descriptor["category"],
+                "mod_idx": module_id,
                 "name": self._qc_name(
                     byt[
                         (curr_step + (size - 4)) * 4: (curr_step + (size - 4)) * 4 + 16
                     ]
                 ),
-                "cpu": self._get_module_data(data[curr_step + 1], "cpu"),
-                "type": self._get_module_data(data[curr_step + 1], "name"),
+                "cpu": descriptor["cpu"],
+                "type": descriptor["name"],
                 "size": data[curr_step],
                 "size_of_saveable_data": data[curr_step + 7],
                 "version": data[curr_step + 2],
@@ -108,7 +122,7 @@ class PatchBinary(Patch):
                     for x in range(
                         int(data[curr_step + 5]),
                         int(data[curr_step + 5])
-                        + self._get_module_data(data[curr_step + 1], "min_blocks"),
+                        + descriptor["min_blocks"],
                     )
                 ],
                 "old_color": data[curr_step + 4],
@@ -116,13 +130,8 @@ class PatchBinary(Patch):
                 "new_color": "" if skip_real else self._get_color_name(colors[i]),
                 "options": {},
                 "options_binary": {},
-                "options_copy": self._get_module_data(data[curr_step + 1], "options"),
-                "options_list": list(
-                    bytearray(byt[(curr_step + 8) * 4: (curr_step + 8) * 4 + 4])
-                )
-                + list(
-                    bytearray(byt[(curr_step + 9) * 4: (curr_step + 9) * 4 + 4])
-                ),
+                "options_copy": descriptor["options"],
+                "options_list": option_bytes,
                 "params": int(data[curr_step + 6]),
                 # also can be fetched from self._get_module_data(data[curr_step + 1], "params")
                 "parameters": dict(
@@ -142,8 +151,15 @@ class PatchBinary(Patch):
                 "connections": [],
                 "starred": [],
             }
+            if page_raw == 127:
+                curr_module["panel_key"] = int(data[curr_step + 5])
             params_count = int(data[curr_step + 6])
             name_start = (curr_step + (size - 4)) * 4
+            if module_id == ZOIB_MODULE_ID:
+                curr_module["function_id"] = function_id
+                curr_module["options_binary"] = option_bytes
+                raw_name = bytes(byt[name_start:name_start + 16]).split(b"\0", 1)[0]
+                curr_module["name"] = raw_name.decode("utf-8", errors="replace")
             saved_data_start = (curr_step + 10 + params_count) * 4
             saved_data_end = name_start
             if saved_data_end > saved_data_start:
@@ -230,7 +246,7 @@ class PatchBinary(Patch):
             curr_param = {
                 "module": byte2[0],
                 "block": byte2[1] % 128,
-                "midi_cc": int(round(byte2[1] / 128) - 1)
+                "midi_cc": byte2[1] // 128 - 1
                 if byte2[1] >= 128
                 else "None",
             }
@@ -246,6 +262,9 @@ class PatchBinary(Patch):
 
         # Block information
         for module in modules:
+            if module["mod_idx"] == ZOIB_MODULE_ID:
+                module["blocks"] = {}
+                continue
             module["blocks"] = self._calc_blocks(module)
             module["position"] = [
                 x
@@ -382,6 +401,13 @@ class PatchBinary(Patch):
         for conn in connections:
             out_mod, out_block = conn["source"].split(".")
             in_mod, in_block = conn["destination"].split(".")
+            # Custom jack layouts depend on the installed package and its options.
+            for index, jack, direction in ((out_mod, out_block, "out"), (in_mod, in_block, "in")):
+                endpoint = modules[int(index)]
+                if endpoint["mod_idx"] == ZOIB_MODULE_ID:
+                    endpoint["blocks"][f"{direction}_{jack}"] = {
+                        "position": int(jack), "type": direction, "isParam": False,
+                    }
             data = "{}.{} > {}% > {}.{}".format(
                 modules[int(out_mod)]["type"]
                 if modules[int(out_mod)]["name"] == ""
@@ -407,6 +433,12 @@ class PatchBinary(Patch):
         """
 
         for star in starred:
+            module = modules[star["module"]]
+            if module["mod_idx"] == ZOIB_MODULE_ID:
+                jack = star["block"]
+                module["blocks"][f"in_{jack}"] = {
+                    "position": jack, "type": "in", "isParam": True,
+                }
             data = "{}.{} CC {}".format(
                 modules[star["module"]]["type"]
                 if modules[star["module"]]["name"] == ""
@@ -605,9 +637,8 @@ class PatchBinary(Patch):
             blocks.append(d[5])
             if opt[3][1] == "on":
                 blocks.append(d[6])
-            if opt[5][1] == "on":
-                blocks.append(d[7])
-            if opt[3][1] == "on":
+                if opt[5][1] == "on":
+                    blocks.append(d[7])
                 blocks.append(d[8])
             blocks.append(d[9])
         elif idx == 7:

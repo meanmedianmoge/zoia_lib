@@ -1,3 +1,4 @@
+set -e
 VERSION="${1}"
 ARCHITECTURE="${2:-$(uname -m)}"
 
@@ -13,7 +14,7 @@ else
 fi
 
 python tools/update_version.py "$VERSION"
-python tools/make_distro.py
+ZOIA_TARGET_ARCH="$ARCHITECTURE" python tools/make_distro.py
 cd distro
 
 if [ "$ARCHITECTURE" = "x86_64" ]; then

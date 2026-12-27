@@ -1,5 +1,7 @@
+set -e
+VERSION="${1:?Usage: bash tools/windows.sh VERSION}"
 python -m venv venv
-venv/Scripts/activate
+source venv/Scripts/activate
 
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller pillow

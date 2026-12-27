@@ -2,5 +2,6 @@
 set -eu
 
 cd /app
-export PYTHONPATH="/app/lib/python3.11/site-packages:/app"
-exec python3 -m zoia_lib.backend.startup "$@"
+mkdir -p "$HOME/.local/share"
+unset PYTHONPATH ZOIB_LIBRARY
+exec /app/venv/bin/python -B -m zoia_lib.backend.startup "$@"

@@ -1,0 +1,266 @@
+{
+  "2": {
+    "defaults": [
+      2
+    ],
+    "jacks": [
+      {
+        "name": "audio in",
+        "type": "audio_in"
+      },
+      {
+        "default": 32768,
+        "name": "shift",
+        "type": "cv_in"
+      },
+      {
+        "name": "audio out",
+        "type": "audio_out"
+      }
+    ],
+    "name": "Repitch",
+    "options": [
+      [
+        "lowest note",
+        [
+          "A0",
+          "B0",
+          "E1",
+          "A1",
+          "B1",
+          "E2",
+          "A2"
+        ]
+      ]
+    ]
+  },
+  "3": {
+    "defaults": [
+      3,
+      1,
+      0,
+      0
+    ],
+    "jacks": [
+      {
+        "default": 13093,
+        "name": "tempo",
+        "type": "cv_in"
+      },
+      {
+        "default": 65535,
+        "name": "run",
+        "type": "cv_in"
+      },
+      {
+        "default": 0,
+        "name": "reset",
+        "type": "cv_in"
+      }
+    ],
+    "name": "Transport",
+    "options": [
+      [
+        "meter beats",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      ],
+      [
+        "meter note",
+        [
+          "2",
+          "4",
+          "8",
+          "16"
+        ]
+      ],
+      [
+        "transport",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "clock",
+        [
+          "CV",
+          "tap",
+          "midi in",
+          "midi out"
+        ]
+      ]
+    ]
+  },
+  "4": {
+    "defaults": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "jacks": [
+      {
+        "name": "out",
+        "type": "cv_out"
+      }
+    ],
+    "name": "Sync LFO",
+    "options": [
+      [
+        "note",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32"
+        ]
+      ],
+      [
+        "mul",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      ],
+      [
+        "div",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      ],
+      [
+        "wave",
+        [
+          "saw",
+          "triangle",
+          "square",
+          "trigger",
+          "sine"
+        ]
+      ],
+      [
+        "transport",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ]
+    ]
+  },
+  "15": {
+    "defaults": [
+      0,
+      1,
+      1
+    ],
+    "jacks": [
+      {
+        "name": "audio in",
+        "type": "audio_in"
+      },
+      {
+        "default": 36988,
+        "name": "cutoff",
+        "type": "cv_in"
+      },
+      {
+        "mask": 1,
+        "name": "audio out",
+        "type": "audio_out",
+        "when": 2
+      },
+      {
+        "default": 0,
+        "mask": 2,
+        "name": "resonance",
+        "type": "cv_in",
+        "when": 2
+      },
+      {
+        "mask": 2,
+        "name": "audio out",
+        "type": "audio_out",
+        "when": 2
+      }
+    ],
+    "name": "Slope Filter",
+    "options": [
+      [
+        "mode",
+        [
+          "low-pass",
+          "high-pass"
+        ]
+      ],
+      [
+        "slope",
+        [
+          "12 dB/oct",
+          "24 dB/oct",
+          "48 dB/oct"
+        ]
+      ],
+      [
+        "resonance",
+        [
+          "off",
+          "on"
+        ]
+      ]
+    ]
+  }
+}

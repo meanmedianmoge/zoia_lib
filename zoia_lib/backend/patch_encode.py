@@ -18,7 +18,7 @@ class PatchEncoder(Patch):
         """"""
         super().__init__()
 
-    def encode(self, pch, output_path=None, param_order_mode="order"):
+    def encode(self, pch, output_path=None, param_order_mode="order", *, terminate_names=False):
         """
         pch: parsed .bin using PatchBinary
         ================================================================
@@ -64,7 +64,7 @@ class PatchEncoder(Patch):
         farray = bytearray()
 
         patch_size = self.encode_value(pch["size"], 4)
-        patch_name = self.encode_text(pch["name"], 16)
+        patch_name = self.encode_text(pch["name"], 16, terminate=terminate_names)
         module_count = self.encode_value(pch["meta"]["n_modules"], 4)
 
         modules_array = bytearray()
@@ -78,12 +78,14 @@ class PatchEncoder(Patch):
             module_size = self.encode_value(module["size"], 4)
             module_type = self.encode_value(module["mod_idx"], 4)
             module_version = self.encode_value(module["version"], 4)
-            module_page = self.encode_value(module["page"], 4)
+            panel_key = module.get("panel_key")
+            module_page = self.encode_value(127 if panel_key is not None else module["page"], 4)
             module_color_id = module.get("header_color_id")
             if module_color_id is None:
                 module_color_id = color_dict[module["color"]]
             module_color = self.encode_value(module_color_id, 4)
-            module_position = self.encode_value(min(module["position"]), 4)
+            key = panel_key if panel_key is not None else min(module["position"])
+            module_position = self.encode_value(key, 4)
             module_params_count = self.encode_value(
                 module.get("params", len(module["parameters"])), 4
             )
@@ -127,7 +129,7 @@ class PatchEncoder(Patch):
                 self._get_saved_data_bytes(module, params_count)
             )
 
-            module_name = self.encode_text(module["name"], 16)
+            module_name = self.encode_text(module["name"], 16, terminate=terminate_names)
 
             module_array.extend(module_size)
             module_array.extend(module_type)
@@ -199,7 +201,7 @@ class PatchEncoder(Patch):
         pages_count_array = self.encode_value(pages_count, 4)
         pages_array.extend(pages_count_array)
         for page in pch["pages"][:pages_count]:
-            page_array = self.encode_text(page, 16)
+            page_array = self.encode_text(page, 16, terminate=terminate_names)
             pages_array.extend(page_array)
 
         # Build out the byte array for starred params by first calculating the number
@@ -377,17 +379,12 @@ class PatchEncoder(Patch):
         return n + (4 - n) % 4
 
     @staticmethod
-    def encode_text(text, byte_array_length):
-        # Helper function used to handle text encoding,
-        # which is sequential and left-aligned
-        if text is None:
-            text = ""
-        if len(text) > byte_array_length:
-            text = text[:byte_array_length]
-        format_string = "{}B{}x".format(len(text), byte_array_length - len(text))
-        data = list(text.encode())
-
-        return bytearray(struct.pack(format_string, *data))
+    def encode_text(text, byte_array_length, *, terminate=False):
+        # Truncate on a UTF-8 character boundary. ZoiB requires a trailing NUL.
+        limit = byte_array_length - int(terminate)
+        encoded = (text or "").encode("utf-8")[:limit]
+        encoded = encoded.decode("utf-8", errors="ignore").encode("utf-8")
+        return bytearray(encoded.ljust(byte_array_length, b"\0"))
 
     @staticmethod
     def encode_value(value, byte_array_length):

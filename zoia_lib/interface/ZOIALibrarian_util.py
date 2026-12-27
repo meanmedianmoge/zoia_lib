@@ -105,6 +105,8 @@ class ZOIALibrarianUtil:
 
             # self.ui.tabs.setFont(new_font)
 
+            self.window.live_editor.set_app_font(new_font)
+
             # PS tab
             self.ui.table_PS.setFont(new_font)
             self.ui.table_PS.horizontalHeader().setFont(new_font)
