@@ -2,7 +2,8 @@
 
 ## Build and install
 
-Install Flatpak and `flatpak-builder` with your distribution’s package manager.
+Install Flatpak, `flatpak-builder` and `elfutils` with your distribution’s package manager.
+On Ubuntu, `elfutils` provides the `eu-strip` tool used during the build.
 Run these commands from the root of this checkout. Local changes to the app,
 documentation and vendored ZoiB SDK are included.
 

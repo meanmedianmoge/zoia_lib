@@ -1,0 +1,97 @@
+name: Flatpak with ZoiB
+on:
+  push:
+    branches: ['2.3']
+permissions:
+  contents: read
+jobs:
+  flatpak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      APP_ID: io.github.meanmedianmoge.zoia_lib
+      MANIFEST: tools/flatpak/io.github.meanmedianmoge.zoia_lib.yml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify the Flatpak sources
+        run: |
+          git ls-files -z -- requirements.txt tools/build_libzoib.py tools/flatpak tools/nodegraph \
+            vendor/libzoib zoia_lib/backend zoia_lib/interface zoia_lib/common zoia_lib/__init__.py \
+            documentation/resources ':!tools/flatpak/README.md' ':!vendor/libzoib/README.md' \
+            | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/inputs.sha256"
+          echo "Flatpak build inputs: $(wc -l < "$RUNNER_TEMP/inputs.sha256")"
+          sha256sum "$RUNNER_TEMP/inputs.sha256"
+      - name: Install Linux build and display tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak flatpak-builder elfutils appstream desktop-file-utils dbus-daemon xvfb xauth xdotool
+          flatpak --version
+          flatpak-builder --version
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - name: Build and install as documented
+        run: |
+          dbus-run-session -- bash -eu <<'BUILD'
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          mkdir -p build
+          flatpak-builder --user --install-deps-from=flathub --repo=build/flatpak-repo --install --force-clean build/flatpak "$MANIFEST"
+          flatpak info --user "$APP_ID"
+          BUILD
+      - name: Check installed NodeGraphQt, MIDI, ZoiB library, license and Live Editor
+        run: |
+          flatpak info --user --show-permissions "$APP_ID" | grep -w pulseaudio
+          files=$(flatpak info --user --show-location "$APP_ID")/files
+          cmp vendor/libzoib/LICENSE "$files/zoia_lib/backend/lib/ZOIB-LICENSE.txt"
+          cmp zoia_lib/common/schemas/ZoiBLayouts.json "$files/zoia_lib/common/schemas/ZoiBLayouts.json"
+          dbus-run-session -- flatpak run --user --unshare=network --env=QT_QPA_PLATFORM=offscreen \
+            --command=/app/venv/bin/python "$APP_ID" -B - <<'PYTHON'
+          import os, json, sys
+          from pathlib import Path
+          os.chdir("/app")
+          Path.home().joinpath(".local/share").mkdir(exist_ok=True, parents=True)
+          import distutils.version, NodeGraphQt, PySide6, rtmidi2
+          from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
+          from PySide6.QtWidgets import QApplication
+          from zoia_lib.backend import zoib, zoib_release, zoib_layouts
+          from zoia_lib.interface.ZOIALibrarian_midi import LiveEditorTab
+          print("Python",sys.version,"Qt",PySide6.__version__,"NodeGraphQt",NodeGraphQt.__file__)
+          print("MIDI", rtmidi2.__file__)
+          assert NodeGraphQt.__file__.startswith("/app/venv/") and rtmidi2.__file__.startswith("/app/venv/")
+          sdk=zoib.load_sdk()
+          assert Path(sdk._name).resolve()==Path("/app/zoia_lib/backend/lib/libzoib.so")
+          assert sdk.zoib_abi_version()==zoib.ABI_VERSION==5
+          assert sdk.zoib_strerror(0)==b"success"
+          layouts = json.loads(Path("zoia_lib/common/schemas/ZoiBLayouts.json").read_text())
+          assert layouts
+          print("ZoiB",zoib_release.VERSION, "ABI",sdk.zoib_abi_version(),"layouts",len(layouts), "license verified")
+          app=QApplication([])
+          tab=LiveEditorTab(None)
+          assert tab.connection is not None
+          print("Live Editor constructed without MIDI hardware")
+          PYTHON
+      - name: Open the installed launcher offline under Xvfb
+        run: |
+          xvfb-run -a dbus-run-session -- bash -eu <<'SMOKE'
+          flatpak run --user --unshare=network "$APP_ID" &
+          pid=$!
+          trap 'flatpak kill "$APP_ID" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 90); do
+            sleep 1
+            kill -0 "$pid"
+            if win=$(xdotool search --onlyvisible --name '^ZOIA Librarian - Version [0-9.]+$' | head -1) && [ -n "$win" ]; then
+              sleep 2
+              kill -0 "$pid"
+              xdotool getwindowname "$win"
+              xdotool getwindowgeometry "$win"
+              exit 0
+            fi
+            # Dismiss the two expected offline notifications.
+            for dialog in $(xdotool search --onlyvisible --name '^(API|Github) Error$' || true); do
+              xdotool getwindowname "$dialog"
+              xdotool windowfocus "$dialog" key Return || true
+            done
+          done
+          xdotool search --onlyvisible --name '.' getwindowname %@ || true
+          exit 1
+          SMOKE
