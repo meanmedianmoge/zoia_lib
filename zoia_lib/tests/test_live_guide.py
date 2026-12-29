@@ -171,7 +171,7 @@ class TestLiveGuide(unittest.TestCase):
                                            (self.guide.reveal_extras, root / "optional"),
                                            (self.guide.reveal_download, root)):
                         button.click()
-                        self.assertEqual(opened.call_args.args[0].toLocalFile(), str(target))
+                        self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), target)
 
     def test_both_installers_use_verified_zip_even_if_loose_files_change(self):
         data = sample_zip()
