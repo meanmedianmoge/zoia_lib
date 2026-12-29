@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-    steps:
+        os: [windows-latest, ubuntu-latest]
+    steps: &platform-checks
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
@@ -46,3 +46,52 @@ jobs:
       if: runner.os != 'Linux'
       run: |
         python -m unittest discover zoia_lib/tests/ -v
+
+  macos-route:
+    name: Select macOS verification
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    outputs:
+      fallback: ${{ steps.route.outputs.fallback }}
+    steps:
+      - name: Check the preceding attempt for a verified ARM64 fallback
+        id: route
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/2.3' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+          github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          env = os.environ
+          repo, sha = env['GITHUB_REPOSITORY'], env['GITHUB_SHA']
+          previous = int(env['GITHUB_RUN_ATTEMPT']) - 1
+          attempt = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}/attempts/{previous}"
+          url = f"{env['GITHUB_API_URL']}/repos/{repo}/commits/{sha}/statuses?per_page=100"
+          request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + env['GH_TOKEN']})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              statuses = json.load(response)
+          # Statuses are newest first. Never reuse a superseded result or one from a different run.
+          status = next((s for s in statuses if s['context'] == 'macOS ARM64 (self-hosted fallback)'), None)
+          if (status and status['state'] == 'success' and status['target_url'] == attempt
+                  and status['creator']['login'] == env['GITHUB_REPOSITORY_OWNER']):
+              print(f"Verified the self-hosted ARM64 result for {sha}")
+              with open(env['GITHUB_OUTPUT'], 'a') as output:
+                  print("fallback=true", file=output)
+              with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  print(f"Self-hosted macOS ARM64 passed for `{sha}` after [hosted capacity cancellation]({attempt}).", file=summary)
+          PY
+      - name: Use GitHub ARM64
+        if: steps.route.outputs.fallback != 'true'
+        run: echo "Using the GitHub-hosted ARM64 runner."
+
+  macos:
+    name: verify (macos-latest)
+    needs: macos-route
+    if: needs.macos-route.outputs.fallback != 'true'
+    runs-on: macos-latest
+    steps: *platform-checks
