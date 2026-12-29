@@ -3,15 +3,21 @@ import os
 from pathlib import Path
 import shutil
 import struct
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from zlib import adler32
 
-from zoia_lib.backend.patch_binary import PatchBinary
+from zoia_lib.backend.patch_binary import PatchBinary, custom_function_ids
 from zoia_lib.backend.patch_encode import PatchEncoder
 from zoia_lib.backend.patch_save import PatchSave
 from zoia_lib.backend.patch_export import PatchExport
+from zoia_lib.backend.zoib_release import BUILD_ID, check_module_files
+from zoia_lib.interface.ZOIALibrarian_bank import ZOIALibrarianBank
 from zoia_lib.interface.ZOIALibrarian_editor import PatchBuilderEditor, QInputDialog, QMessageBox
+from zoia_lib.interface.ZOIALibrarian_local import ZOIALibrarianLocal
+from zoia_lib.interface.zoib_export import confirm_sd_export
 
 test_path = os.path.join(os.getcwd(), "zoia_lib", "tests")
 
@@ -58,6 +64,131 @@ class TestExporting(unittest.TestCase):
             "Did not find a properly exported patch when it should"
             "have been created correctly.",
         )
+
+
+class TestCustomSDExport(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.export = PatchExport()
+        self.export.back_path = str(self.root)
+        self.local = self.root / "123"
+        self.local.mkdir()
+        self.card = self.root / "card"
+        self.card.mkdir()
+        self.sd = Mock()
+        self.sd.get_sd_root.return_value = str(self.card)
+        self.sd.get_export_path.return_value = str(self.card / "to_zoia")
+        self.stock = Path(__file__).with_name("sample_files").joinpath("input_test.bin").read_bytes()
+        (self.local / "123.bin").write_bytes(self.stock)
+        self.image = bytearray(struct.pack("<I16sI", 0, b"Mixed", 3))
+        for index, (kind, fid) in enumerate(((1, 0), (250, 15), (250, 15))):
+            self.image.extend(struct.pack("<8I8B2I16s", 16, kind, 0, 0, 1, index * 5,
+                                          2, 0, 0, 1, 1, 0, 0, 0, 0, fid, 12345, 65535, b""))
+        self.image.extend(struct.pack("<II16s4I", 0, 1, b"Page 1", 0, 1, 1, 1))
+        struct.pack_into("<I", self.image, 0, len(self.image) // 4)
+        self.image = self.image.ljust(32768, b"\0")
+        (self.local / "123_v2.bin").write_bytes(self.image)
+        (self.local / "123_v2.json").write_text('{"files":[{"filename":"Mixed.bin"}]}')
+
+    @patch.object(QMessageBox, "warning", return_value=QMessageBox.Yes)
+    def test_boot_warning_even_with_matching_card_and_lossless_export(self, warn):
+        self.assertTrue(confirm_sd_export(None, self.export, ["123"], self.card))
+        warn.assert_not_called()
+        with patch("zoia_lib.interface.zoib_export.check_module_files", return_value=[]):
+            self.assertTrue(confirm_sd_export(None, self.export, ["123_v2"], self.card))
+        message = warn.call_args.args[2]
+        self.assertIn("Stock firmware", message)
+        self.assertIn("boot ZOIA", message)
+        self.assertIn("Load modules from SD", message)
+        self.assertIn("reload the original patch", message)
+        self.assertNotIn("loud, continuous audio", message)
+        self.assertEqual(message.count("Slope Filter"), 1)
+        self.assertEqual(warn.call_args.args[-1], QMessageBox.Cancel)
+        self.export.export_patch_bin("123_v2", self.card, 1)
+        self.assertEqual((self.card / "001_zoia_Mixed.bin").read_bytes(), self.image)
+
+    @patch.object(QMessageBox, "warning", return_value=QMessageBox.Cancel)
+    def test_cancel_history_before_creating_export_folder(self, warn):
+        local = Mock(sd=self.sd, export=self.export, path=str(self.root))
+        local.sender.return_value.objectName.return_value = "123"
+        local.has_multiple_versions.return_value = True
+        ZOIALibrarianLocal.initiate_export(local)
+        warn.assert_called_once()
+        self.assertIn("SLOPE.ZPK", warn.call_args.args[2])
+        self.assertIn("next boot", warn.call_args.args[2])
+        self.assertIn("active in memory", warn.call_args.args[2])
+        self.assertTrue(warn.call_args.args[2].startswith("Mute monitoring"))
+        self.assertIn("replaces an audio output with a CV output", warn.call_args.args[2])
+        self.assertIn("loud, continuous audio", warn.call_args.args[2])
+        self.assertEqual(list(self.card.iterdir()), [])
+
+    @patch.object(QInputDialog, "getText", return_value=("Bank", True))
+    @patch.object(QMessageBox, "warning", return_value=QMessageBox.Cancel)
+    def test_cancel_mixed_bank_before_overwrite(self, warn, get_text):
+        bank = Mock(data_banks=[{"id": "123", "slot": 0}, {"id": "123_v2", "slot": 1}])
+        (self.card / "Bank").mkdir()
+        slot = self.card / "Bank" / "000_zoia_Original.bin"
+        slot.write_bytes(self.stock)
+        ZOIALibrarianBank.export_bank(bank, self.sd, self.export, None)
+        warn.assert_called_once()
+        bank.msg.exec_.assert_not_called()
+        self.assertEqual(slot.read_bytes(), self.stock)
+
+    def test_recheck_package_changes_and_unknown_ids(self):
+        folder = self.card / "zoib"
+        folder.mkdir()
+        (folder / "boot.zbx").touch()
+        module = folder / "slope.zpk"
+        module.write_bytes(b"other build")
+        issues = check_module_files(self.card, {15, 255})
+        self.assertIn("Missing from /ZOIB: ZBASE.ZPK", issues)
+        self.assertTrue(any("Different" in issue and "SLOPE.ZPK" in issue for issue in issues))
+        self.assertTrue(any("Unknown" in issue for issue in issues))
+        module.unlink()
+        self.assertIn("Missing from /ZOIB: SLOPE.ZPK, ZBASE.ZPK", check_module_files(self.card, {15}))
+
+    def test_only_module_headers_define_dependencies(self):
+        image = self.image.copy()
+        struct.pack_into("<I", image, 64, 250)  # A stock parameter, not a module.
+        struct.pack_into("<I", image, 20, 1)
+        self.assertEqual(custom_function_ids(image), set())
+        struct.pack_into("<I", image, 20, 3)
+        image[24 + 64 + 39] = 0
+        image[24 + 128 + 39] = 255
+        self.assertEqual(custom_function_ids(image), {0, 255})
+        with self.assertRaises(ValueError):
+            custom_function_ids(image[:100])
+
+    def test_duplicate_sd_claims_are_scoped_to_the_patch_and_valid_file_names(self):
+        def module(name, fid):
+            # Minimal ZPK v3 with one import, TEXT and DATA, and one fixup.
+            data = bytearray(80 + 12 + 3 * 12 + 32 + 128)
+            struct.pack_into("<4I16s4I8sI2H8s", data, 0, 0x024B505A, 3, len(data), 160,
+                             bytes.fromhex(BUILD_ID), 0, 2, 1, 0, name, 3, 0, 1, b"module")
+            struct.pack_into("<8sHH6I", data, 80, b"ZMOD", 2, 9, 1, 0, 32, 2, 32, 128)
+            data[-128] = 250
+            struct.pack_into("<II", data, len(data) - 128 + 0x5C, 0x444F4D5A, fid)
+            struct.pack_into("<I", data, 32, adler32(data[36:], adler32(data[:32])))
+            return data
+
+        folder = self.card / "zoib"
+        folder.mkdir()
+        (folder / "slope.zpk").write_bytes(module(b"SLOPE", 15))
+        (folder / "copy.zpk").write_bytes(module(b"SLOPE", 15))
+        (folder / "other.zpk").write_bytes(module(b"OTHER", 2))
+        fake = folder / "fakeslp.zpk"
+        fake.write_bytes(module(b"FAKESLP", 15))
+        issues = check_module_files(self.card, {15})
+        collisions = [issue for issue in issues if "claim ID" in issue]
+        self.assertEqual(len(collisions), 1)
+        self.assertIn("ID 15: FAKESLP.ZPK, SLOPE.ZPK", collisions[0])
+        self.assertNotIn("COPY.ZPK", collisions[0])
+        self.assertNotIn("OTHER.ZPK", collisions[0])
+        self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {2})))
+        fake.write_bytes(fake.read_bytes()[:-1])
+        self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {15})))
 
 
 class TestStockStateExport(unittest.TestCase):

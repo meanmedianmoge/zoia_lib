@@ -48,6 +48,7 @@ https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 - Version 2.0 video: https://www.youtube.com/watch?v=j6mz4DIdEpU
 - Version 2.1 video: https://www.youtube.com/watch?v=VkhidyALOXM
 - Version 2.2 video: https://www.youtube.com/watch?v=IEwjAuaVA1I
+- Version 3.0 video:
 - You'll find the following in `documentation`: <br>
     - [User manual](documentation/User%20Manual.pdf)
     - [Changelog](documentation/Changelog.txt)
@@ -65,7 +66,7 @@ https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 - Test ZOIA MIDI connections (starred CCs, tempo, and bypass)
 - Read and send the active patch over MIDI with ZoiB
 - Install alternate firmware(s) with custom modules and options
-- Expose the internal routing and connections with the patch expander
+- Inspect audio paths, modulation and feedback in the Block diagram
 - View and edit patch notes
 - Customized category and tag labels for all patches
 - Manage your SD card folders quickly
@@ -73,6 +74,134 @@ https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 - Organize sample files for patches using the Sampler module
 - Help toolbar for app documentation and ZOIA resources
 - Dark and light themes
+
+## Patch editor
+
+In **Local Storage**, select a patch and click **Edit** beside the page controls
+to open **Block**. **New Patch** opens in **Classic**. Switch tabs to work on the same patch without ending live editing.
+The five tabs share the active patch, selection and edit history.
+The top bar groups patch read, send, export and MIDI test controls with Undo and Redo.
+
+- **Classic** keeps Available Modules, Patch Modules and Module Details
+  side by side. Scroll through options, parameters and connections together. Direct changes to the
+  Classic module structure, options or connections start a new routing history.
+- **Block** draws each connected module once. Orange arrows trace audio and
+  teal arrows trace modulation. Branches rejoin at their destination and
+  return arrows show feedback. Hover over a block to trace its connections
+  or an arrow to see jack names and gains for all cables it represents.
+  Choose **Audio Only** or **Modulation Only** to fit those paths to the window.
+  Both filters keep the two ends of each cable visible. Block colors follow
+  the module, so an audio effect stays orange under modulation and an
+  envelope follower stays teal when you trace its audio input.
+  **Show All** restores the full diagram. Scroll to zoom, drag to pan, or choose
+  **Fit** to refit the current view.
+  Click a module to open it in Classic.
+- **Rack** opens at 80% zoom and groups modules by page. Drag between compatible jacks to patch
+  at the **New connections** gain. Audio cables are orange and CV cables
+  are teal. Click a cable to adjust or disconnect it. Drag a title within
+  a page to reorder the display or onto another highlighted page to move
+  the module in the patch. Rack keeps the pad position if it fits, then
+  tries the first available space. Use **Add Module…** on any page to add a
+  module there. In Live mode the last empty row creates a new page.
+- **Pads** shows a scrollable grid for each page.
+  Drag any cell of a module to move it within a page or across pages.
+  Use **Add Module…** on any grid. In Live mode, add or drop a module on
+  the empty grid at the bottom to create a page. Click an output and a
+  destination to connect them. In Async mode, you
+  can also rename pages, add a page or remove the last empty page.
+- The picker includes Classic’s saved supermodules and applies your
+  overrides to individual modules. A supermodule keeps its own settings
+  and internal cables. The full group must fit on the selected page.
+  Use Async for saved module names, stars or additional saved data.
+- Right-click a module title in **Rack** or any occupied cell in **Pads**
+  to edit that module’s options or remove it. Removal asks for confirmation.
+- Choose **Copy Module** on a Rack title or occupied pad, then **Paste Module**
+  on an empty pad or in empty Rack space. The copy keeps options, knob values
+  and color without duplicating cables or starred assignments. Live copies use
+  device defaults for names and extra saved data. Fixed panel modules stay in place.
+- Right-click an empty **Pads** cell to start a module at that exact spot.
+  Right-click empty space in a **Rack** row to add at the first free position
+  on that page. Both menus include supermodules and saved overrides.
+- Hold a module near the top or bottom of **Pads** or **Rack** to scroll.
+  The closer you get to the edge, the faster it scrolls. This also works
+  when dragging a cable in Rack.
+- **Routing** contains **Matrix** and **Tracker**. Matrix separates CV and
+  audio. Set the gain before clicking **+** or select a connected cell to
+  adjust its gain. Tracker lists cables and lets you choose **From** and
+  **To** for a new connection. Unresolved cables are read-only.
+
+Use **Modules → Add Module…** from any tab to search by name or category.
+Choose a page and check the first free position. Select a module or one
+of its jacks, then open **Modules** to edit options or remove that module.
+The menu names the selected module. The options dialog previews pad usage
+and lets you apply changes together. Disconnect or unstar a jack before
+choosing an option that removes it. Custom options require a matching layout.
+
+When opening a local patch, Librarian checks saved ZoiB function IDs, options,
+parameter counts and jack references against bundled layouts. Matching modules
+appear by name in the routing views without a MIDI connection. A file cannot
+confirm which packages are installed. Use **Read From ZOIA** to verify the
+active layout or investigate unresolved connections in Tracker.
+
+In Rack, drag a knob vertically and hold Shift for finer adjustments.
+Release to commit a single edit. Press Escape during a drag to cancel.
+Right-click a connected jack to follow a cable. Patches with more than 32
+connections open with **Selected jacks** to reduce clutter. Choose
+**All cables** to see every resolved connection. Drag a module title onto
+another module on the same page to rearrange the rack for this session.
+This leaves the hardware layout and exported patch unchanged.
+
+Connection gain uses dB, with 0 dB at unity. Lowering gain to −100 dB keeps
+the cable connected. The base value is normalized from 0 to 1.
+
+In **Async** mode, use **Review Changes** to inspect or discard local
+edits. **Export Patch** saves through the usual library workflow.
+**Send to ZOIA** backs up the active slot and asks before replacing the
+whole patch. Reopen the active patch after a send to start live editing.
+
+For **Live edits (ZoiB)**, connect both MIDI ports in **Live Editor** and
+choose **Open in Editor**. On a fresh read, enable **Live edits (ZoiB)**. Librarian checks the slot and patch
+and saves a native backup under `Editor/MIDI Backups` in its data directory.
+Start live editing on the patch grid. Release a slider to send one edit. **Read CV**
+samples a supported input before the base value is added.
+
+**Live Editor** checks the slot and DSP on connection. With a compatible
+PatchMid, **Quick refresh** reads the counters directly every 2.5 seconds
+while the tab is visible and MIDI Test is closed. On older versions, including
+ZoiB 2.5.0, **Auto-refresh** scans the whole patch and starts off. Use
+**Read Slot and DSP** for a single reading. Turn off polling if you hear
+clicks. The grid meter and latest audio block can both miss brief spikes.
+
+**ZoiB 2.5.1** keeps audio interrupts enabled while gathering cables for
+edit checks. It verifies and applies knob and cable gain changes in one
+MIDI round trip. Librarian still checks the active patch before writing.
+
+To update from 2.5.0 or the original 2.5.1 build, choose **Getting Started** in **Live Editor**.
+Download the release or choose **Open ZIP…** to use a local copy of
+`zoib-v2.5.1.zip`. Then choose **Install Required… → Install on SD**.
+For a manual update, save edits, power off, back up the card and replace
+`/ZOIB/patch.zpk` from `extras/`. From 2.5.0, also replace `patchmid.zpk`.
+Reboot and click **Check Again**. The bootloader and firmware image are
+unchanged. Before updating optional IR Room, compile your WAVs with
+`zoib ir compile hall.wav HALL.ZIR` and copy the .ZIR files to `/ZOIB/`
+using the original filename stems.
+
+Connecting or disconnecting clears the pedal's undo history. The editor has
+its own Undo and Redo for knobs and cables. Adding, removing or configuring
+a module live clears both undo histories. New live modules use the pedal's
+defaults unless you have saved an override or selected a supermodule.
+**Apply to ZOIA** sends the selected options in one edit. Extra
+jacks need space at the current position. Edit or remove panel modules offline.
+
+With the updated 2.5.1 PATCH service, you can browse the page and patch
+lists while editing. Finish any open module option dialog on ZOIA first.
+If ZOIA accepts a module change while a menu stays open, Librarian keeps
+editing and retries the readback every 2.5 seconds when idle. Return to
+the grid to confirm native defaults and re-enable export. If you disconnect
+before the refresh, use **Read From ZOIA** to get a complete copy.
+Use **Save** on ZOIA to keep live changes. If the
+patch changes on the pedal or MIDI fails, check the pedal and read it again
+before continuing live. Local edits remain available for export.
 
 ## Contributing
 We welcome all contributions! If you want to see something added, 

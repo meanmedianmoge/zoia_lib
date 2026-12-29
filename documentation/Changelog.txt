@@ -1,14 +1,34 @@
 Version 2.3 (January 2027)
 
 New Features
+- Click Edit in the Local Storage visualizer to open the selected patch in Block. Follow branches and feedback, then click a module to open Classic.
+- Copy a module from a Rack title or Pads cell and paste it across pages or views with its options, knob values and color.
+- Classic keeps the module browser visible and combines options, parameters and connections in one scrolling pane. Rack opens at 80% zoom.
+- Fixed error 1 when connecting Euroburo panel jacks to grid modules.
+- Right-click empty space in Rack to add a module to that page, or an empty Pads cell to choose the exact starting position.
+- Right-click a Rack title or any cell of a module in Pads to edit its options or remove it.
+- New patches open in Classic. Edit parameters, connections and options in Classic, patch visually in Rack or Pads, or open Routing for Matrix and Tracker. Edit patches offline or open the active patch from Live Editor to adjust knobs and connections directly over ZoiB.
+- Pads shares Classic’s page layout. Drag modules between pages offline or live. Add, rename and remove empty pages offline.
+- Rack shows modules by page with draggable cables and rotary controls. Drag a title within a page to reorder the display or onto another page to move the module in the patch.
+- Use Add Module on any Pads or Rack page to insert modules with Classic overrides or saved supermodules. In live mode, the last empty page creates a new page.
+- Pads and Rack scroll when you drag a module near the top or bottom of the view. Rack also scrolls while you drag cables.
+- Add and remove modules from all five tabs using the Modules menu. Undo restores removed modules and cables offline. Live module changes clear both undo histories.
+- Edit module options and colors from any view. Preview changes to pad usage and apply a group of settings offline or directly to ZoiB.
+- Live Editor reads the slot and DSP without scanning the patch on compatible PatchMid builds. Older builds default to manual refresh. Compatible builds also handle knob and gain edits in one MIDI round trip.
 - Added the Live Editor tab with MIDI port selection, an incoming MIDI monitor, and controls for starred CCs, bypass, and clock.
-- Added a Getting Started guide to Live Editor, Help and MIDI. It checks for libzoib, verifies the ZoiB 2.5.0 download and prepares SD files for live editing.
+- Added a Getting Started guide to Live Editor, Help and MIDI. It checks for libzoib, verifies the ZoiB 2.5.1 download or a local ZIP and prepares SD files for live editing.
 - Desktop builds now include libzoib for live patch transfers. No separate computer-side library installation is required.
 - Live Editor checks ZoiB firmware and active packages when both MIDI ports connect. It identifies missing packages and incompatible MIDI protocols.
 - Include Panel and SdMIDI in the six required Live Editor packages. Getting Started exposes the original ZIP, SD files and optional modules separately. The MIDI installers now show the download source.
 - Install missing Live Editor packages over MIDI for the current session or save verified updates directly to the inserted SD card. Librarian backs up files before replacement.
 - Read the active ZoiB patch into a new editor window, including unsaved pedal edits.
 - Send an editor patch to ZoiB after Librarian saves a native backup and confirms the target slot. Use Save on the pedal to store the transferred patch.
+- SD exports warn when a patch needs ZoiB and flag missing or different module packages on the card. Stock firmware can show the patch name with an empty grid.
+- Live Editor warns about missing custom modules when reading a patch and checks the active module catalog again before sending.
+- Live Editor and SD export warn about loud, continuous audio from conflicting module IDs. If a replacement module changes an audio output to a CV output, ZOIA can keep the connection to the audio input.
+- SD export warns when multiple module packages on the card claim a function ID used by the patch.
+- Live Editor warns if a custom module’s active blocks extend over another module’s starting position or past the end of the page.
+- If a patch shows “unknown fn”, restore the missing module files in /ZOIB/ and reboot or choose Load modules from SD. Reload the original patch without saving and use Read From ZOIA again. Live Editor blocks sending a snapshot that still contains a placeholder.
 
 Fixes
 - Improved firmware 5.41 compatibility when encoding editor patches. New modules get native state defaults, and imported module state and Euroburo panel positions are preserved.

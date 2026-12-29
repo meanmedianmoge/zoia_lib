@@ -7,10 +7,9 @@
 enum {
     TYPE_CODES = 2 * ZOIB_CUSTOM_TYPE,
     LABEL_BYTES = 32,
-    TYPE_OPTIONS = 8,
     NAMED_CHOICES = 16,
     TYPE_RECORD_BYTES = ZPM_TYPE_SIZE + LABEL_BYTES +
-                        TYPE_OPTIONS * (2 + LABEL_BYTES * (1 + NAMED_CHOICES)),
+                        ZPM_OPTIONS * (2 + LABEL_BYTES * (1 + NAMED_CHOICES)),
     CATALOG_BYTES = TYPE_CODES * TYPE_RECORD_BYTES
 };
 
@@ -40,7 +39,7 @@ static zoib_result catalog(struct reply r, uint8_t seen[TYPE_CODES / 8],
             return ZOIB_EBADMSG;
         }
         unsigned code = get16(p), bit = 1u << (code % 8);
-        if (!valid_type_code(code) || (seen[code / 8] & bit) || p[2] > TYPE_OPTIONS) {
+        if (!valid_type_code(code) || (seen[code / 8] & bit) || p[2] > ZPM_OPTIONS) {
             return ZOIB_EBADMSG;
         }
         struct zoib_type type = { .code = code, .count = p[2] };

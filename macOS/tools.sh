@@ -43,5 +43,4 @@ fi
 "$VENV/bin/python" -m pip install --upgrade pip
 "$VENV/bin/python" -m pip install -r "$ROOT/requirements.txt"
 "$VENV/bin/python" -m pip install pyinstaller pillow
-"$VENV/bin/python" -m pip install "$ROOT"/tools/nodegraph/*.whl
-"$VENV/bin/python" -c 'import PyInstaller, PySide6, NodeGraphQt, requests, furl, jsonschema, rarfile'
+"$VENV/bin/python" -c 'import PyInstaller, PySide6, requests, furl, jsonschema, rarfile'

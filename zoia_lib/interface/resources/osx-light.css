@@ -99,3 +99,13 @@ QSplitter, QSplitter::handle, QWidget#widget_9,
 QWidget#tab_ps, QWidget#tab_sd, QWidget#tab_bank {
     background-color: #a4bddb;
 }
+
+QWidget#routing_editor QCheckBox:enabled,
+QWidget#routing_editor QGroupBox, QWidget#routing_editor QLabel {
+    color: #000;
+    background-color: transparent;
+}
+
+QWidget#routing_editor QTabBar::tab {
+    width: 104px;
+}

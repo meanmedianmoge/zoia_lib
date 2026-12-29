@@ -165,9 +165,6 @@ class ZOIALibrarianMain(QMainWindow):
         self.worker_version_sd = ImportVersionSDWorker(self)
         self.worker_version_sd.signal.connect(self._version_import_done)
 
-        # self.worker_expander = DisplayExpandedRouting(self)
-        # self.worker_expander.signal.connect(self.expand_patch_done)
-
         # Get the data necessary for the PS tab.
         self.ps.metadata_init()
 
@@ -177,7 +174,6 @@ class ZOIALibrarianMain(QMainWindow):
         # Disabling widgets the user doesn't have access to on startup.
         self.ui.tab_sd.setEnabled(False)
         self.ui.update_patch_notes.setEnabled(False)
-        self.ui.edit_patch.setEnabled(False)
         self.ui.new_patch_btn.setEnabled(True)
         self.ui.upload_patch.setEnabled(False)
         self.ui.import_all_btn.setEnabled(False)
@@ -382,7 +378,6 @@ class ZOIALibrarianMain(QMainWindow):
         self.ui.import_all_ver_btn.clicked.connect(self._version_import_thread_sd)
         self.ui.back_btn_local.clicked.connect(self.local.go_back)
         self.ui.new_patch_btn.clicked.connect(self.editor.new_patch)
-        self.ui.edit_patch.clicked.connect(self.editor.edit_patch)
         self.ui.back_btn_bank.clicked.connect(self.local.go_back)
         self.ui.btn_load_bank.clicked.connect(self.bank.load_bank)
         self.ui.btn_save_bank.clicked.connect(lambda: self.bank.save_bank(self))
@@ -394,7 +389,7 @@ class ZOIALibrarianMain(QMainWindow):
         self.ui.set_export_dir_btn.clicked.connect(self.sd.export_path)
         self.ui.actionToggle_Dark_Mode_2.triggered.connect(self.util.toggle_dark)
         self.ui.btn_dwn_all.clicked.connect(self.ps.download_all_thread)
-        self.ui.btn_show_routing.clicked.connect(self.local.setup_exp)
+        self.ui.btn_show_routing.clicked.connect(self.editor.edit_patch)
         self.ui.back_btn.clicked.connect(self.local.viz_reset)
         self.ui.btn_next_page.clicked.connect(self.local.viz_page)
         self.ui.btn_prev_page.clicked.connect(self.local.viz_page)
@@ -1028,7 +1023,6 @@ class ZOIALibrarianMain(QMainWindow):
                     curr_browser = self.ui.text_browser_local
                     viz_browser = self.ui.page_label
                     self.ui.update_patch_notes.setEnabled(True)
-                    self.ui.edit_patch.setEnabled(True)
                     if not self.ui.back_btn_local.isEnabled():
                         # Only enable for single version patches.
                         self.ui.upload_patch.setEnabled(True)
@@ -1889,28 +1883,6 @@ class ZOIALibrarianMain(QMainWindow):
         #     # Reload the table to show the new patches.
         #     self.local.get_local_patches()
 
-    # def expand_patch_thread(self):
-    #     """Initializes a Worker thread to load the expanded display
-    #     of a given binary patch.
-    #     """
-    #
-    #     # Disable the necessary buttons and start the thread.
-    #     self.ui.btn_show_routing.setEnabled(False)
-    #     self.ui.check_for_updates_btn.setEnabled(False)
-    #     self.ui.refresh_pch_btn.setEnabled(False)
-    #     self.ui.btn_dwn_all.setEnabled(False)
-    #     self.ui.statusbar.showMessage("Generating the expanded view...")
-    #     self.worker_expander.start()
-    #
-    # def expand_patch_done(self, msg):
-    #     """"""
-    #
-    #     # Re-enable the buttons now that the thread is done.
-    #     self.ui.btn_show_routing.setEnabled(True)
-    #     self.ui.check_for_updates_btn.setEnabled(True)
-    #     self.ui.refresh_pch_btn.setEnabled(True)
-    #     self.ui.btn_dwn_all.setEnabled(True)
-
     def eventFilter(self, o, e):
         """Deals with events that originate from various widgets
         present in the GUI.
@@ -2037,7 +2009,8 @@ class ZOIALibrarianMain(QMainWindow):
         backup_directory = Path(self.path) / "Editor" / "MIDI Backups"
         if not self.live_editor.has_patch_connection:
             self._show_live_editor()
-        self.live_editor.send_to_zoia(PatchUpload(name, image, backup_directory), origin=editor)
+        catalog = editor.zoib_catalog if editor is not None and editor.from_device else None
+        self.live_editor.send_to_zoia(PatchUpload(name, image, backup_directory, catalog), origin=editor)
 
     def _show_live_editor(self):
         self.ui.tabs.setCurrentWidget(self.live_editor)
@@ -2295,29 +2268,3 @@ class ImportVersionSDWorker(QThread):
             json.dump(bank_data, f)
 
         return os.path.basename(folder_path)
-
-
-# class DisplayExpandedRouting(QThread):
-#     """The DisplayExpandedRouting class runs as a separate thread in the
-#     application to prevent application snag. This thread will attempt
-#     to display the expanded routing for a given binary file on the
-#     Local Storage tab.
-#     """
-#
-#     # UI communication
-#     signal = QtCore.Signal(str)
-#
-#     def __init__(self, window):
-#         """Initializes the thread."""
-#
-#         QThread.__init__(self)
-#         self.window = window
-#
-#     def run(self):
-#         """Attempts to display the expanded patch for a given binary file.
-#         Currently triggered by a button press.
-#         """
-#
-#         curr_viz = self.window.local.get_viz()
-#         setup_exp(curr_viz)
-#         self.signal.emit()

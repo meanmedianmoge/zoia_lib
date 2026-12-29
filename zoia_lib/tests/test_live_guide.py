@@ -51,7 +51,7 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(
             {p.relative_to(optional).as_posix() for p in optional.rglob("*.zpk")},
             {"modules/repitch.zpk", "modules/sync_lfo.zpk", "modules/transprt.zpk", "modules/slope.zpk",
-             "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
+             "modules/iq.zpk", "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
         )
         self.assertEqual((second / "zoib/patchmid.zpk").read_bytes(), b"patchmid.zpk")
 
@@ -117,6 +117,28 @@ class TestLiveGuide(unittest.TestCase):
                 self.assertIsNone(self.guide.reply)
                 self.assertIn("cancelled", self.guide.status.text())
                 self.assertEqual(list(Path(directory).iterdir()), [source])
+
+    def test_open_zip_checks_local_release_and_makes_it_available_for_midi(self):
+        data = sample_zip()
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / f"{release.ARCHIVE}.zip"
+            with (
+                patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")),
+                patch.object(QFileDialog, "getExistingDirectory", return_value=directory),
+                patch.object(release, "RELEASE_SHA256", sha256(data).hexdigest()),
+                patch.object(zoib_packages.requests, "get", side_effect=AssertionError("network access")),
+            ):
+                source.write_bytes(b"wrong release")
+                self.guide.open_zip.click()
+                self.assertIn("checksum", self.guide.status.text())
+                self.assertIsNone(self.guide.archive)
+                source.write_bytes(data)
+                self.guide.open_zip.click()
+                self.assertEqual(self.guide.steps.currentIndex(), 1)
+                self.assertFalse(self.guide.open_zip.isVisible())
+                self.assertIn("Getting Started", self.tab.package_source())
+                _, packages = zoib_packages._release_files(self.guide.archive, ["PATCH", "PATCHMID"])
+                self.assertEqual(packages, {"PATCH": b"patch.zpk", "PATCHMID": b"patchmid.zpk"})
 
     def test_download_with_local_reply_verifies_before_advancing(self):
         data = sample_zip()

@@ -1,18 +1,13 @@
-/* Talking to the box over MIDI.
+/* ZoiB host SDK. For pedal commands, open a MIDI port and supply the I/O
+ * and timing callbacks below. The library handles framing and replies.
+ * Asset compilation is local and needs no MIDI session.
  *
- * You open the MIDI port and supply two callbacks. The library takes care
- * of framing, replies and retries. All calls are synchronous, on your thread.
- * Use one session per stream and serialize access to it. Don't call back
- * into the same stream from a callback.
- *
- * Functions returning zoib_result return ZOIB_OK (0) or a positive error
- * code from zoib_result.h, not errno. Outputs are valid on success only,
- * except for the SD transfer counts. Sizes and capacities are in bytes.
- * Supply all pointers unless marked optional. Context pointers may be NULL.
- *
- * The current API is fully sync: call, midi goes over the wire, response.
- * Future versions are likely to be extend or changed to support async messages
- * from the zoia to the host as well.
+ * Calls are synchronous on the caller's thread. Use one session per
+ * stream, serialize access and avoid reentering it from callbacks.
+ * zoib_result is ZOIB_OK (0) or a positive code from zoib_result.h.
+ * Outputs are valid on success only, except for SD transfer counts.
+ * Sizes and capacities are in bytes. Supply all pointers unless marked
+ * optional. Context pointers may be NULL.
  */
 #ifndef ZOIB_CONTROL_H
 #define ZOIB_CONTROL_H
@@ -37,15 +32,14 @@ ZOIB_API unsigned zoib_abi_version(void);
  * Copying a record copies its strings. Wire fields retain their own limits. */
 typedef struct { char text[64]; } zoib_string;
 
-/* All three create calls are local. Success doesn't mean there's a pedal
- * at the other end, let alone that the corresponding package is loaded.
- * SD and patch handles borrow the session. Destroy them first, then the
- * session, then close your port. All three destroy calls accept NULL.
+/* Creating a handle does not check the connection or package availability.
+ * SD, patch and display handles borrow the session. Destroy these before
+ * destroying the session, then close the port. Destroy calls accept NULL.
  * Start over with fresh handles after a reboot or reconnect. */
 typedef struct zoib_session zoib_session;
 
-/* Both callbacks are required. The session copies this table and passes
- * context as the first argument to both. Keep it alive until zoib_destroy.
+/* All four callbacks are required. The session copies this table and passes
+ * context to each callback. Keep the context alive until zoib_destroy.
  * Use the supplied buffers only for the duration of the callback.
  *
  * send: send the bytes as supplied, including any SysEx framing. Return
@@ -53,7 +47,9 @@ typedef struct zoib_session zoib_session;
  * receive: return as soon as you have data. On ZOIB_OK set *received to
  * 1..capacity. Return ZOIB_ETIMEDOUT if nothing arrived within timeout_ms,
  * ZOIB_EIO on EOF or disconnect. No need to assemble complete messages.
- * Unrelated MIDI is consumed and discarded. */
+ * Unrelated MIDI is consumed and discarded.
+ * monotonic_ms: write the current monotonic time in milliseconds to *out.
+ * delay_ms: wait for the requested number of milliseconds before returning. */
 struct zoib_io {
     void *context;
     zoib_result (*send)(void *, const uint8_t *, size_t);
@@ -65,9 +61,9 @@ struct zoib_io {
 
 /* Both numbers must be nonzero. timeout_ms covers one reply, including
  * all its fragments, not the whole operation. attempts includes the first
- * send. The library retries the same request on a local receive timeout,
- * never on a failed send or an error reply. A lost reply doesn't mean the write
- * failed. Check the box before repeating it.
+ * send. Requests that allow retries reuse the same request on a local
+ * receive timeout. A failed send or error reply stops the attempt.
+ * After a lost reply check whether a write took effect before repeating it.
  *
  * For example, given a pointer io to your struct zoib_io:
  *
@@ -92,6 +88,12 @@ ZOIB_API const char *zoib_strerror(zoib_result error);
  * ZOIB_ENOSERVICE means a service isn't registered on the box;
  * ZOIB_EVERSION means the two ends disagree on its protocol. */
 ZOIB_API zoib_result zoib_ping(zoib_session *);
+
+/* Save the patch and let card operations finish first. Reboot interrupts
+ * audio and discards unsaved edits and RAM-only installs. Sends one reset
+ * request regardless of attempts. After acknowledgement, polls reset state
+ * for about 30 seconds at most. SD activity can veto the reset (ZOIB_EBUSY).
+ * After a timeout, check the pedal before sending another reset. */
 ZOIB_API zoib_result zoib_reset(zoib_session *);
 
 /* name identifies the package, not its filename. kind is descriptive.
@@ -149,12 +151,21 @@ ZOIB_API zoib_result zoib_pkg_install(zoib_session *, const struct zoib_blob *,
 /* SDMIDI: files on the SD card
  * ======================================================================== */
 
-/* Boot with a FAT32 card inserted, leave it in and stay out of
- * the SD menu while transferring files. zoib_sd_create requires a session
- * timeout of 1..500 ms and the SD calls need SDMIDI and MONITOR on the box.
+/* Use matching MONITOR, ZBASE and SDMIDI packages. zoib_sd_create requires
+ * a session timeout of 1..500 ms. Boot with a FAT32 card inserted.
+ *
+ * After an idle card change, SDMIDI expects a mounted volume. If a call
+ * returns ZOIB_ENOTREADY, check the card and mount it on the pedal before
+ * retrying. The Load modules from SD picker can attempt a mount when idle
+ * and also loads module packages. On ZOIB_EBUSY, wait for the current
+ * operation to finish before retrying.
+ *
+ * During I/O keep the card inserted and stay out of the SD menu. Removal
+ * during a transfer can leave a partial file and quarantine the shared SD
+ * backend. Reboot on ZOIB_EQUARANTINED or ZOIB_EREBOOT.
  *
  * Only files in /zoib/ are accessible. Supply just the filename, e.g.
- * "ROOM.WAV": 1..8 ASCII letters, digits, '-' or '_', optionally followed
+ * "ROOM.ZIR". Use 1..8 ASCII letters, digits, '-' or '_', optionally followed
  * by a dot and 1..3 more of the same. New files need an extension. Names
  * come back in uppercase. A listing may include files over the size limit. */
 #define ZOIB_SD_LIMIT (16u * 1024 * 1024)
@@ -190,13 +201,93 @@ ZOIB_API zoib_result zoib_sd_put(zoib_sd *, const char *name, const void *buffer
                                  int replace, size_t *acknowledged);
 
 
+/* Assets: SD files compiled on the host
+ * ======================================================================== */
+
+/* Local, no session. zoib_compile turns one complete source file into an
+ * SD file of the given kind. Each kind lists its options; settings name
+ * them, and omitted options get their fallback. An unknown name or a value
+ * outside lo..hi gives ZOIB_EINVAL. Input over input_limit gives ZOIB_ELIMIT.
+ *
+ * The log holds one message per line. On success the first line is a
+ * one-line summary and later lines are warnings. On failure the lines are
+ * errors, possibly none. warnings and errors count those lines. */
+enum zoib_asset { ZOIB_ASSET_IR, ZOIB_ASSET_NAM };
+
+struct zoib_asset_option {
+    const char *name, *unit, *help;
+    double lo, hi, fallback;
+    const char *const *choices;      /* NULL: a number. Else NULL-terminated; the value is an index */
+};
+struct zoib_asset_kind {
+    const char *name, *extension;    /* "nam", "ZNA" */
+    size_t input_limit;
+    const struct zoib_asset_option *options;   /* terminated by a NULL name; never NULL */
+};
+/* NULL for an unknown kind. */
+ZOIB_API const struct zoib_asset_kind *zoib_asset_kind(enum zoib_asset);
+
+struct zoib_setting { const char *name; double value; };
+struct zoib_compiled {
+    zoib_result status;
+    struct zoib_blob output;         /* empty unless status is ZOIB_OK */
+    const char *log;                 /* one message per line, no trailing newline; never NULL */
+    unsigned warnings, errors;
+};
+/* Local, no session. NULL only when out of memory. */
+ZOIB_API struct zoib_compiled *zoib_compile(enum zoib_asset, const struct zoib_blob *src,
+                                            const struct zoib_setting *settings, unsigned count);
+ZOIB_API void zoib_compiled_free(struct zoib_compiled *);
+
+/* ZOIB_ASSET_IR: cook one complete WAV file into a ZIR1 file for the
+ * IR Room module. Input: integer PCM 16, 24 or 32 bit or float 32 bit,
+ * 8..192 kHz, at most 30 s. Mono feeds both sides. Of more channels only
+ * the first two are used. Output: 48 kHz stereo, at most 4 s, scaled to
+ * unity loudness gain: a pinking filter (about -3 dB/octave) and BS.1770
+ * K-weighting give the same energy, mean of both channels, as for a unit
+ * impulse. The summary gives that scale factor as gain in dB.
+ *
+ * The noise floor rule works on 10 ms energy windows of the 48 kHz
+ * response. Digital silence at the end is ignored. The floor is the median
+ * level after the smoothed envelope first comes within 3 dB of it, from
+ * the last quarter of the decay and refined. The knee is the first frame of
+ * that floor. Only a floor at least 30 dB under the loudest window, at least
+ * 250 ms long and falling at most a quarter as fast as the decay before it
+ * (and at most 10 dB/s) counts. A cut or limited response ends with a 50 ms
+ * fade. The summary gives the floor in dB relative to the loudest window
+ * and the knee in seconds, if there is a floor.
+ *
+ * ZOIB_EBADMSG: malformed WAV. ZOIB_ENOTSUP: format, rate or length not
+ * supported, or silent. The IR compiler writes no error lines. */
+
+/* ZOIB_ASSET_NAM: compile one complete .nam file into a ZNA1 file for
+ * the A2-Lite module. Input: a 48 kHz A2-Lite WaveNet, or a container with
+ * exactly one Lite submodel. The result is always 5844 bytes. The summary
+ * gives SNR and clips: they compare the fixed-point engine with the floating
+ * model on a built-in probe tail that calibration does not see.
+ *
+ * peak-db (-18..0 dBFS, default 0) sets the expected input peak for
+ * calibration and scales the verification probe by the same amount.
+ * Lower values improve quiet-signal precision at the cost of headroom.
+ * Playback gain is unchanged. Louder signals may clip internally.
+ *
+ * ZOIB_EBADMSG: malformed JSON. ZOIB_ENOTSUP: rate, topology, ambiguous
+ * submodel, weight count or value not supported. ZOIB_ELIMIT: the model
+ * exceeds the fixed-point range. Compile failures write an error line. */
+
+
 /* PATCHMID: live patches
  * ======================================================================== */
 
-/* Load PATCH and PATCHMID in addition to ZBASE and MONITOR.
- * Neither SDMIDI nor PANEL is needed. Return to the patch grid for edits
- * and transfers. ZOIB_EBUSY can mean the box is still changing patches.
- * Nothing here saves the patch. Use Save on the pedal to keep your edits. */
+/* Load matching MONITOR, ZBASE, PATCH and PATCHMID packages. SDMIDI and
+ * PANEL are optional. Live edits require a stable graph. You can browse
+ * the patch or page list or inspect a jack while editing. An insert or
+ * new connection preserves jack focus. Other edits can return to the grid.
+ *
+ * Finish or cancel the pedal's module option editor before changing modules
+ * or connections. ZOIB_EBUSY can also indicate a pending graph change.
+ * Return to the grid for whole-patch transfers. Use Save on the pedal
+ * to persist changes. */
 typedef struct zoib_patch zoib_patch;
 ZOIB_API zoib_result zoib_patch_create(zoib_session *, zoib_patch **out);
 ZOIB_API void zoib_patch_destroy(zoib_patch *);
@@ -275,12 +366,13 @@ ZOIB_API zoib_result zoib_patch_params(zoib_patch *, zoib_param_fn, void *);
  * the number of values. Values are zero based. Only named options have
  * choices[0..count). Numeric options may have 256 values and no labels. */
 #define ZOIB_CUSTOM_TYPE 0x100u
+#define ZOIB_OPTIONS 8 /* option bytes in a module */
 struct zoib_option { zoib_string name; unsigned count; int named; zoib_string choices[16]; };
 struct zoib_type {
     zoib_string name;
     uint16_t code;
     uint8_t count;
-    struct zoib_option options[8];
+    struct zoib_option options[ZOIB_OPTIONS];
 };
 typedef zoib_result (*zoib_type_fn)(void *, const struct zoib_type *);
 ZOIB_API zoib_result zoib_patch_types(zoib_patch *, zoib_type_fn, void *);
@@ -292,7 +384,7 @@ struct zoib_node {
     zoib_string name;
     uint32_t id; /* instance lifetime only */
     uint16_t code;
-    uint8_t page, key, color, options[8];
+    uint8_t page, key, color, options[ZOIB_OPTIONS];
 };
 struct zoib_jack {
     zoib_string name;
@@ -321,8 +413,25 @@ ZOIB_API zoib_result zoib_patch_revision(zoib_patch *, uint32_t *out);
 
 /* Returns a bit mask. Check COLOR before specifying a colour, STRENGTH
  * before connect_at and CV before sampling a jack. */
-enum zoib_patch_feature { ZOIB_PATCH_COLOR = 1u, ZOIB_PATCH_STRENGTH = 2u, ZOIB_PATCH_CV = 4u };
+enum zoib_patch_feature {
+    ZOIB_PATCH_COLOR = 1u, ZOIB_PATCH_STRENGTH = 2u, ZOIB_PATCH_CV = 4u,
+    ZOIB_PATCH_METER = 8u, ZOIB_PATCH_CHECKED_SET = 16u
+};
 ZOIB_API zoib_result zoib_patch_features(zoib_patch *, uint32_t *out);
+
+/* Optional v3 extensions. Check the corresponding feature before use.
+ * The meter does not inspect the patch or supply a guard for editing. */
+struct zoib_meter {
+    uint32_t slot;
+    uint16_t dsp_tenths;
+    uint8_t dsp_source;
+};
+ZOIB_API zoib_result zoib_patch_meter(zoib_patch *, struct zoib_meter *);
+/* Compare slot, revision, values and the old control in one transaction.
+ * On success only the values fingerprint changes. Re-read on any error. */
+ZOIB_API zoib_result zoib_patch_checked_set(zoib_patch *, const struct zoib_address *,
+    uint16_t value, uint16_t expected, uint32_t slot, uint32_t revision, uint32_t values,
+    uint32_t *new_values);
 
 enum zoib_operation {
     ZOIB_INSERT, ZOIB_DELETE, ZOIB_MOVE, ZOIB_CONFIGURE, ZOIB_CONNECT, ZOIB_DISCONNECT
@@ -346,7 +455,7 @@ struct zoib_edit {
     int operation;
     struct zoib_port first, second;
     uint16_t code; /* INSERT only */
-    uint8_t mask, options[8];
+    uint8_t mask, options[ZOIB_OPTIONS];
     uint8_t color; /* INSERT/CONFIGURE: 1..15, zero keeps panel/current colour */
 };
 ZOIB_API zoib_result zoib_patch_edit(zoib_patch *, const struct zoib_edit *);
@@ -368,7 +477,10 @@ ZOIB_API zoib_result zoib_patch_cv(zoib_patch *, const struct zoib_port *, uint3
 
 #define ZOIB_PATCH_SIZE 32768u
 
-/* Native 5.41 patch files. Get the live patch, including unsaved edits,
+/* Both get and put require the patch grid. Exit lists and jack views first
+ * and leave the controls alone until the transfer completes.
+ *
+ * Native 5.41 patch files. Get the live patch, including unsaved edits,
  * into a buffer of at least ZOIB_PATCH_SIZE bytes. Get writes exactly that
  * many bytes, padding with zeroes. Put requires exactly that size. Use only
  * trusted files and load any required modules first.
@@ -400,6 +512,11 @@ struct zoib_panel_state {
 };
 ZOIB_API zoib_result zoib_panel_snapshot(zoib_session *, struct zoib_panel_state *);
 
+/* MONITOR and PANEL supply OLED updates. Poll before requesting a frame or
+ * text. A successful poll sets *changed when the reconstructed screen
+ * changes. Frame and text can return ZOIB_ESTALE until a complete redraw
+ * or ZOIB_ENOTSUP for an unknown screen. Copy borrowed text in the visitor
+ * if you need it after the callback returns. */
 typedef struct zoib_display zoib_display;
 struct zoib_frame { uint8_t pixels[64][128]; };
 

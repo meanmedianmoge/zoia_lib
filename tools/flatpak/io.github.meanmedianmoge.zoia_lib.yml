@@ -78,7 +78,7 @@ modules:
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QImage
         from PySide6.QtNetwork import QNetworkAccessManager
-        from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
+        from zoia_lib.interface.routing_simple import SimpleRouting
         import rtmidi2
         from zoia_lib.backend import zoib
 

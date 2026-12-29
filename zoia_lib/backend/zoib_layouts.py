@@ -16,13 +16,51 @@ def active_blocks(layout, options):
     return blocks
 
 
-def matching_layouts(catalog, modules):
-    """The device decides membership. Reject incompatible local definitions."""
+def _definitions():
     try:
         with open(meipass("zoia_lib/common/schemas/ZoiBLayouts.json")) as source:
-            definitions = json.load(source)
+            return json.load(source)
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def matches_saved_jacks(module, blocks):
+    """Preserve the knob count, cable directions and starred inputs from the file."""
+    if sum(b["isParam"] for b in blocks.values()) != module["params"]:
+        return False
+    ports = {(b["position"], b["type"].split("_")[-1]): b for b in blocks.values()}
+    for saved in module["blocks"].values():
+        port = ports.get((saved["position"], saved["type"]))
+        if not port or (saved["isParam"] and not port["isParam"]):
+            return False
+    return True
+
+
+def resolve_offline_jacks(modules):
+    """Enrich the editor's file copy without claiming a package is installed."""
+    definitions = _definitions()
+    for module in modules:
+        if (module.get("mod_idx") != ZOIB_MODULE_ID or module.get("zoib_placeholder")
+                or module.get("zoib_jacks") or module.get("size_of_saveable_data")
+                or module.get("version") != 0):
+            continue
+        fid = module["function_id"]
+        layout = definitions.get(str(fid))
+        options = module["options_binary"]
+        if not layout or len(options) != 8 or options[7] != fid:
+            continue
+        specs = layout["options"]
+        if any(options[len(specs):7]) or any(
+                not 0 <= options[i] < len(values) for i, (_, values) in enumerate(specs)):
+            continue
+        blocks = active_blocks(layout, options)
+        if matches_saved_jacks(module, blocks):
+            module.update(type=layout["name"], blocks=blocks, zoib_jacks=True, zoib_options=specs)
+
+
+def matching_layouts(catalog, modules):
+    """The device decides membership. Reject incompatible local definitions."""
+    definitions = _definitions()
     matched = {}
     for fid, entry in catalog.items():
         layout = definitions.get(str(fid))
@@ -84,10 +122,16 @@ def new_custom_module(fid, entry, layout, override=None):
 
 def change_option(module, layout, option, value, index, connections):
     """Stage the entire edit before committing any cable or module changes."""
+    return change_options(module, layout, {option: value}, index, connections)
+
+
+def change_options(module, layout, changes, index, connections):
+    """Resolve conditional jacks once, using the final combination of options."""
     options = list(module["options_binary"])
-    if not 0 <= option < len(layout["options"]) or not 0 <= value < len(layout["options"][option][1]):
-        raise ValueError("Invalid module option.")
-    options[option] = value
+    for option, value in changes.items():
+        if not 0 <= option < len(layout["options"]) or not 0 <= value < len(layout["options"][option][1]):
+            raise ValueError("Invalid module option.")
+        options[option] = value
     updated = _configure(module, layout, options)
     return remap_custom_connections(module, updated, layout, index, connections)
 

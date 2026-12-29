@@ -24,6 +24,7 @@ static inline int label(struct reply *r, unsigned limit, zoib_string *out)
 
 static inline int valid_port(struct zoib_port p)
 {
-    return p.jack < 128 && ((p.page < 64 && p.key < 40) || (p.page == 127 && p.key < 44));
+    /* Fixed Euroburo ports use keys 44..58 in addition to the base panel. */
+    return p.jack < 128 && ((p.page < 64 && p.key < 40) || (p.page == 127 && p.key <= 58));
 }
 #endif

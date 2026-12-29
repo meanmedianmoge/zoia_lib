@@ -9,4 +9,3 @@ fi
 
 python -m pip install -r requirements.txt
 python -m pip install pyinstaller pillow
-python -m pip install tools/nodegraph/*.whl

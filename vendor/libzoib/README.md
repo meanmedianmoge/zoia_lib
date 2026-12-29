@@ -1,8 +1,11 @@
 # ZoiB host SDK
 
-`sdk/` matches the rebuilt [ZoiB 2.5.0 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.5.0)
-byte for byte. The SHA-256 of `zoib-v2.5.0.zip` is
-`90ba175ae6ed3be48d1ec95e3777ec33a4bd07db9d0d76fcf17c71970e29e6b4`.
+`sdk/` matches the [ZoiB 2.5.1 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.5.1)
+byte for byte. The [release commit](https://github.com/meanmedianmoge/ZoiB/commit/325975784d34f8df7a9eaaeb93ac98212105afcd)
+includes all 42 SDK files, with stricter package validation, fixed-width
+package fields and shared module option limits.
+The SHA-256 of `zoib-v2.5.1.zip` is
+`176df5ef3d84dda0a485138a2f6cf5762a8714864ef89309a7bac910ff8aa99a`.
 The MIT notice in `LICENSE` comes from the same repository and ships with the library.
 
 The release includes the Euroburo fix from [ZoiB commit 57b281a](https://github.com/meanmedianmoge/ZoiB/commit/57b281a86845a058f7de982e326b88250df53f0e).

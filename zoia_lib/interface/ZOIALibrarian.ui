@@ -727,28 +727,6 @@
                     </widget>
                    </item>
                    <item>
-                    <widget class="QPushButton" name="edit_patch">
-                     <property name="mouseTracking">
-                      <bool>true</bool>
-                     </property>
-                     <property name="toolTip">
-                      <string>Click here to edit the patch.</string>
-                     </property>
-                     <property name="statusTip">
-                      <string>Click here to edit the currently selected patch.</string>
-                     </property>
-                     <property name="accessibleName">
-                      <string>Edit Patch Button</string>
-                     </property>
-                     <property name="accessibleDescription">
-                      <string>When clicked, this opens a new window to make changes and edits to the selected patch.</string>
-                     </property>
-                     <property name="text">
-                      <string>Edit Patch</string>
-                     </property>
-                    </widget>
-                   </item>
-                   <item>
                     <widget class="QPushButton" name="upload_patch">
                      <property name="cursor">
                       <cursorShape>PointingHandCursor</cursorShape>
@@ -914,19 +892,19 @@
                               <bool>true</bool>
                              </property>
                              <property name="toolTip">
-                              <string>Click to display the patch routing for the selected patch.</string>
+                              <string>Open the selected patch in Block.</string>
                              </property>
                              <property name="statusTip">
-                              <string>Click to display the patch routing for the selected patch.</string>
+                              <string>Open the selected patch in Block.</string>
                              </property>
                              <property name="accessibleName">
-                              <string>Show Routing button Local Storage View</string>
+                              <string>Edit selected patch</string>
                              </property>
                              <property name="accessibleDescription">
-                              <string>Opens a new window to display the full patch routing, with interactive options.</string>
+                              <string>Open the selected patch in the Block diagram.</string>
                              </property>
                              <property name="text">
-                              <string>Expand</string>
+                              <string>Edit</string>
                              </property>
                             </widget>
                            </item>

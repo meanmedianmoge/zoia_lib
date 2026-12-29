@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from zoia_lib.backend import zoib, zoib_release as release
@@ -73,6 +74,51 @@ class TestMonitor(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Incompatible PatchMid"):
             zoib.read_active_slot(Mock(), Event())
 
+    def test_meter_negotiated_once_then_no_ping_or_patch_scan(self):
+        def features(handle, pointer):
+            c.cast(pointer, c.POINTER(c.c_uint32))[0] = zoib.PATCH_METER
+            return zoib.OK
+
+        def meter(handle, pointer):
+            c.cast(pointer, c.POINTER(zoib.ZoibMeter))[0] = zoib.ZoibMeter(40, 800, 1)
+            return zoib.OK
+
+        self.sdk.zoib_patch_create.return_value = zoib.OK
+        self.sdk.zoib_patch_features.side_effect = features
+        self.sdk.zoib_patch_meter.side_effect = meter
+        first = zoib.read_active_status(Mock(), Event(), probe=True)
+        self.assertIsInstance(first, zoib.ZoibMeter)
+        reading = zoib.read_active_status(Mock(), Event(), fast=True)
+        self.assertEqual((reading.slot, reading.dsp_tenths, reading.dsp_source), (40, 800, 1))
+        self.sdk.zoib_patch_meter.side_effect = None
+        self.sdk.zoib_patch_meter.return_value = zoib.BUSY
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            zoib.read_active_status(Mock(), Event(), fast=True)
+        self.sdk.zoib_patch_features.assert_called_once()
+        self.sdk.zoib_ping.assert_called_once()
+        self.sdk.zoib_patch_observe.assert_not_called()
+
+    def test_older_patchmid_uses_original_status_request(self):
+        self.sdk.zoib_patch_create.return_value = zoib.OK
+        self.sdk.zoib_patch_observe.return_value = zoib.OK
+        for result in (zoib.NOT_SUPPORTED, zoib.OK):
+            self.sdk.zoib_patch_features.return_value = result
+            self.assertIsInstance(zoib.read_active_status(Mock(), Event(), probe=True), zoib.ZoibObservation)
+        self.sdk.zoib_patch_meter.assert_not_called()
+
+    def test_slot_and_dsp_are_read_with_one_observation(self):
+        def observe(handle, pointer):
+            result = c.cast(pointer, c.POINTER(zoib.ZoibObservation)).contents
+            result.slot, result.dsp_source, result.dsp_tenths = 40, 2, 814
+            return zoib.OK
+
+        self.sdk.zoib_patch_create.return_value = zoib.OK
+        self.sdk.zoib_patch_observe.side_effect = observe
+        info = zoib.read_active_status(Mock(), Event())
+        self.assertEqual((info.slot, info.dsp_source, info.dsp_tenths), (40, 2, 814))
+        self.sdk.zoib_patch_observe.assert_called_once()
+        self.sdk.zoib_patch_get.assert_not_called()
+
 
 class TestSetupPanel(unittest.TestCase):
     def setUp(self):
@@ -90,7 +136,8 @@ class TestSetupPanel(unittest.TestCase):
         self.tab.output_port.setCurrentIndex(1)
         self.info = zoib.DeviceInfo("5.41", release.BUILD_ID, release.RUNTIME_CHECKSUM, dict(release.REQUIRED_PACKAGES))
         info = patch.object(midi, "read_device_info", return_value=self.info)
-        slot = patch.object(midi, "read_active_slot", return_value=7)
+        slot = patch.object(midi, "read_active_status", return_value=zoib.ZoibObservation(
+            slot=7, dsp_tenths=802, dsp_source=1))
         self.read_info = info.start()
         self.slot = slot.start()
         self.addCleanup(info.stop)
@@ -113,13 +160,107 @@ class TestSetupPanel(unittest.TestCase):
         self.assertIn("PATCHMID", self.tab.packages.text())
         self.assertIn("Ready", self.tab.setup_status.text())
         self.assertEqual(self.tab.active_slot.text(), "007")
-        self.tab.refresh_active_slot()
+        self.assertEqual(self.tab.dsp.text(), "DSP 80.2% (grid meter)")
+        self.slot.return_value = zoib.ZoibObservation(slot=40, dsp_source=2, dsp_tenths=915)
+        self.tab.read_status.click()
         self.finish()
+        self.assertEqual(self.tab.active_slot.text(), "040")
+        self.assertEqual(self.tab.dsp.text(), "DSP 91.5% (last block)")
         self.read_info.assert_called_once()
         self.tab.connect_button.click()
+        self.assertEqual(self.tab.dsp.text(), "DSP —")
         self.assertIsNone(self.tab.device_info)
         self.assertEqual(self.tab.packages.text(), "—")
         self.assertFalse(self.tab.recheck.isEnabled())
+
+    def test_idle_connection_and_tab_switches_do_not_query_the_pedal(self):
+        self.tab.slot_timer.setInterval(15)
+        self.tab.show()
+        self.tab.connect_button.click()
+        self.finish()
+        self.assertFalse(self.tab.auto_refresh.isChecked())
+        self.assertTrue(self.tab.timer.isActive())
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.tab.hide()
+        self.tab.show()
+        QTest.qWait(70)
+        self.slot.assert_called_once()
+        self.read_info.assert_called_once()
+        self.assertIsNone(self.tab.transfer)
+
+    def test_quick_refresh_starts_on_capable_device_and_honors_opt_out(self):
+        self.info.packages.update(release.REQUIRED_PACKAGES)
+        self.slot.return_value = zoib.ZoibMeter(40, 800, 1)
+        self.tab.show()
+        self.tab.connect_button.click()
+        self.finish()
+        self.assertTrue(self.slot.call_args.kwargs["probe"])
+        self.assertIn("Quick refresh", self.tab.auto_refresh.text())
+        self.assertIn("Ready. Required packages match ZoiB 2.5.1", self.tab.setup_status.text())
+        self.assertTrue(self.tab.slot_timer.isActive())
+        self.tab.slot_timer.timeout.emit()
+        self.finish()
+        self.assertEqual(self.slot.call_args.kwargs, {"fast": True, "probe": False})
+        self.read_info.assert_called_once()
+        self.tab.auto_refresh.click()
+        self.tab.recheck.click()
+        self.finish()
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.tab.auto_refresh.click()
+        self.slot.side_effect = RuntimeError("No reply")
+        self.tab.recheck.click()
+        self.finish()
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.assertNotIn("Quick", self.tab.auto_refresh.text())
+
+    def test_original_251_needs_only_patch_service_update(self):
+        self.info.packages.update(PATCH=0x1ADE0409, PATCHMID=0xE9394716)
+        self.assertEqual(self.info.different, ["PATCH"])
+
+    def test_250_upgrade_changes_only_patch_services(self):
+        self.info.packages.update(PATCH=0xAA36FF51, PATCHMID=0x706131FE)
+        self.tab.connect_button.click()
+        self.finish()
+        self.assertEqual(self.info.different, ["PATCH", "PATCHMID"])
+        self.assertIn("Install Required", self.tab.setup_status.text())
+        self.assertNotIn("Quick refresh", self.tab.auto_refresh.text())
+        self.assertFalse(self.tab.auto_refresh.isChecked())
+
+    def test_auto_refresh_is_opt_in_and_resets_on_disconnect(self):
+        self.tab.show()
+        self.tab.connect_button.click()
+        self.finish()
+        self.tab.auto_refresh.click()
+        self.assertTrue(self.tab.slot_timer.isActive())
+        self.tab.slot_timer.timeout.emit()
+        self.finish()
+        self.assertEqual(self.slot.call_count, 2)
+        self.tab.hide()
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.tab.show()
+        self.assertTrue(self.tab.slot_timer.isActive())
+        self.tab.midi_test_button.click()
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.tab.midi_test_button.click()
+        self.assertTrue(self.tab.slot_timer.isActive())
+        self.tab.auto_refresh.click()
+        self.assertFalse(self.tab.slot_timer.isActive())
+        self.tab.auto_refresh.click()
+        self.tab.connect_button.click()
+        self.assertFalse(self.tab.auto_refresh.isChecked())
+        self.assertFalse(self.tab.slot_timer.isActive())
+
+    def test_busy_pedal_during_slot_change_does_not_trigger_an_inventory(self):
+        self.slot.side_effect = [zoib.ZoibMeter(40, 800, 1), zoib.DeviceBusy("Busy"), zoib.ZoibMeter(61, 400, 1)]
+        self.tab.show()
+        self.tab.connect_button.click()
+        self.finish()
+        for expected in ("Unavailable", "061"):
+            self.tab.slot_timer.timeout.emit()
+            self.finish()
+            self.assertEqual(self.tab.active_slot.text(), expected)
+            self.assertTrue(self.tab.slot_timer.isActive())
+        self.read_info.assert_called_once()
 
     def test_missing_packages_and_changed_build_on_recheck(self):
         self.info.packages.pop("PATCHMID")

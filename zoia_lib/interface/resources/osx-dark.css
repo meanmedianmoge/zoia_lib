@@ -102,7 +102,7 @@ QToolTip {
     padding: .5ex;
 }
 
-QHeaderView, QMainWindow, QTabBar, QTabWidget {
+QHeaderView, QMainWindow, QTabBar, QTabWidget, QWidget#page_layout_grid, QWidget#classic_details {
     background-color: #31363b;
 }
 
@@ -123,4 +123,14 @@ QRadioButton, QStatusBar {
 
 QScrollBar:vertical, QScrollBar:horizontal {
     background-color: #2A2929;
+}
+
+QWidget#routing_editor QCheckBox:enabled,
+QWidget#routing_editor QGroupBox, QWidget#routing_editor QLabel {
+    color: #FFF;
+    background-color: transparent;
+}
+
+QWidget#routing_editor QTabBar::tab {
+    width: 104px;
 }

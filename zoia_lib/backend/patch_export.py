@@ -1,8 +1,10 @@
 import json
 import os
 import shutil
+from pathlib import Path
 
 from zoia_lib.backend.patch import Patch
+from zoia_lib.backend.patch_binary import custom_function_ids
 from zoia_lib.backend.utilities import generate_blank_patch
 from zoia_lib.common import errors
 
@@ -18,6 +20,22 @@ class PatchExport(Patch):
         """
 
         super().__init__()
+
+    def custom_modules(self, patches):
+        """Check the exact local versions selected for this export."""
+        ids = set()
+        for patch in patches:
+            stem = patch.split(".")[0]
+            path = Path(self.back_path) / stem.split("_")[0] / f"{stem}.bin"
+            try:
+                with path.open("rb") as stream:
+                    ids.update(custom_function_ids(stream.read(32768)))
+            except FileNotFoundError:
+                # Deleted library entries are handled by the bank's failed-slot report.
+                if not path.with_suffix(".json").exists():
+                    continue
+                raise
+        return ids
 
     def export_patch_bin(self, patch, dest, slot=-1, overwrite=False):
         """Attempts to export a patch from the application to the

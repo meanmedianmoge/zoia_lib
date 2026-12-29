@@ -32,8 +32,7 @@ not publish a GitHub release or upload to your website automatically.
 
 `ci_scripts/ci_post_clone.sh`, beside the Xcode project, runs `macOS/tools.sh`
 after checkout to install ARM64 Python 3.11 using uv and dependencies. It creates the ignored
-`venv` directory used by `build-app.sh`, including PyInstaller and the bundled
-NodeGraphQt wheel. The Cloud setup is contained in `macOS`; the local
+`venv` directory used by `build-app.sh`, including PyInstaller and PySide6. The Cloud setup is contained in `macOS`; the local
 `tools/env.sh` workflow is unchanged. Commit the hook and `macOS/tools.sh`, then start
 a new Cloud build from that commit. Remove any Cloud `ZOIA_PYTHON` override
 that points to a path on your local Mac so the build uses the default environment.

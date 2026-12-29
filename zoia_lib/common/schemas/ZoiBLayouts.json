@@ -262,5 +262,24 @@
         ]
       ]
     ]
+  },
+  "17": {
+    "defaults": [],
+    "jacks": [
+      {
+        "name": "in",
+        "type": "audio_in"
+      },
+      {
+        "name": "I",
+        "type": "audio_out"
+      },
+      {
+        "name": "Q",
+        "type": "audio_out"
+      }
+    ],
+    "name": "I/Q",
+    "options": []
   }
 }

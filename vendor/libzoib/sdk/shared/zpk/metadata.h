@@ -7,7 +7,7 @@
 /* Internal check shared with the loader. Geometry is scratch and may be
  * updated even if the contract fails. */
 zoib_result zpk_check_metadata(const uint8_t *h, unsigned available, unsigned total,
-                               const uint8_t build_id[16], struct zpk_geometry *g);
+                               const uint8_t build_id[ZPK_BUILD_SIZE], struct zpk_geometry *g);
 
 static inline uint32_t zpk_u16(const uint8_t *p)
 {

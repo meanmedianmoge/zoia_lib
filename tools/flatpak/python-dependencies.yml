@@ -2,16 +2,13 @@
 name: python-dependencies
 buildsystem: simple
 build-commands:
-  # A real site-packages directory runs the setuptools .pth hook for NodeGraphQt.
   - python3 -m venv --without-pip /app/venv
   - >-
     python3 -m pip --python /app/venv install --no-index --find-links=wheels
-    --no-cache-dir --no-compile -r requirements.txt nodegraphqt-*.whl
+    --no-cache-dir --no-compile -r requirements.txt
 sources:
   - type: file
     path: ../../requirements.txt
-  - type: file
-    path: ../nodegraph/nodegraphqt-0.1.7-py3-none-any.whl
   - type: file
     url: https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl
     sha256: c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309

@@ -7,8 +7,9 @@ ZOIB_ASSERT(ZPK_INTERFACE_SIZE == ZPK_NAME_SIZE + 4, interface_words);
 ZOIB_ASSERT(ZPK_RECORD == 3 * 4, record_words);
 
 
-int zpk_valid_name(const char p[ZPK_NAME_SIZE])
+int zpk_valid_name(const struct zpk_name *name)
 {
+    const char *p = name->text;
     unsigned i = 0;
 
     for (; i < ZPK_NAME_SIZE && p[i]; ++i) {
@@ -32,15 +33,15 @@ int zpk_valid_name(const char p[ZPK_NAME_SIZE])
     return 1;
 }
 
-int zpk_valid_kind(const char kind[8])
+int zpk_valid_kind(const struct zpk_kind *kind)
 {
-    const uint8_t *p = (const uint8_t *)kind;
+    const uint8_t *p = (const uint8_t *)kind->text;
 
     if (!p[0]) {
         return 0;
     }
 
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < ZPK_KIND_SIZE; ++i) {
         unsigned c = p[i];
         if (c && (c < 32 || c > 126 || (i && !p[i - 1]))) {
             return 0;
@@ -50,6 +51,8 @@ int zpk_valid_kind(const char kind[8])
     return 1;
 }
 
+/* Keep the byte comparator local to metadata validation. Using the inline
+ * equality helper here changes the Blackfin code in the pinned boot image. */
 static int name_cmp(const char *a, const char *b)
 {
     for (unsigned i = 0; i < ZPK_NAME_SIZE; ++i) {
@@ -68,17 +71,18 @@ static int valid_contract(const uint8_t *h, const uint8_t *end)
 {
     const uint8_t *ids = h + ZPK_CONTRACT_HEADER;
 
-    if (!zpk_valid_kind((const char *)h + ZPK_HEADER)) {
+    if (!zpk_valid_kind(zpk_kind_at(h + ZPK_KIND_OFFSET))) {
         return 0;
     }
 
     for (const uint8_t *id = ids; id < end; id += ZPK_INTERFACE_SIZE) {
-        if (!zpk_valid_name((const char *)id) || !zpk_u16(id + 8) || !zpk_u16(id + 10)) {
+        if (!zpk_valid_name(zpk_name_at(id)) || !zpk_u16(id + ZPK_NAME_SIZE) ||
+            !zpk_u16(id + ZPK_NAME_SIZE + 2)) {
             return 0;
         }
 
         for (const uint8_t *p = ids; p < id; p += ZPK_INTERFACE_SIZE) {
-            if (!name_cmp((const char *)p, (const char *)id)) {
+            if (!name_cmp(zpk_name_at(p)->text, zpk_name_at(id)->text)) {
                 return 0;
             }
         }
@@ -89,33 +93,33 @@ static int valid_contract(const uint8_t *h, const uint8_t *end)
 
 /* total is zero only when the actual file length is not yet known. */
 static zoib_result parse_geometry(const uint8_t *h, unsigned available, unsigned total,
-                                  const uint8_t build_id[16], struct zpk_geometry *out)
+                                  const uint8_t build_id[ZPK_BUILD_SIZE], struct zpk_geometry *out)
 {
     if (!h || !build_id || available < ZPK_HEADER ||
-        (uintptr_t)h > (uintptr_t)-1 - available || zpk_word(h) != ZPK_MAGIC ||
-        zpk_word(h + 4) != ZPK_VERSION) {
+        (uintptr_t)h > (uintptr_t)-1 - available || zpk_word(h + ZPK_MAGIC_OFFSET) != ZPK_MAGIC ||
+        zpk_word(h + ZPK_VERSION_OFFSET) != ZPK_VERSION) {
         return ZOIB_EBADMSG;
     }
 
-    unsigned size = zpk_word(h + 8);
+    unsigned size = zpk_word(h + ZPK_SIZE_OFFSET);
     if (available > size || (total && total != size)) {
         return ZOIB_EBADMSG;
     }
 
-    for (unsigned i = 0; i < 16; ++i) {
-        if (h[16 + i] != build_id[i]) {
+    for (unsigned i = 0; i < ZPK_BUILD_SIZE; ++i) {
+        if (h[ZPK_BUILD_OFFSET + i] != build_id[i]) {
             return ZOIB_ERESIDENT;
         }
     }
 
-    unsigned image_size = zpk_word(h + 12);
-    unsigned nblock = zpk_word(h + 36);
-    unsigned nfix = zpk_word(h + 40);
-    unsigned nhook = zpk_word(h + 44);
-    unsigned ninterface = zpk_u16(h + 60) + zpk_u16(h + 62);
+    unsigned image_size = zpk_word(h + ZPK_IMAGE_SIZE_OFFSET);
+    unsigned nblock = zpk_word(h + ZPK_NBLOCK_OFFSET);
+    unsigned nfix = zpk_word(h + ZPK_NFIX_OFFSET);
+    unsigned nhook = zpk_word(h + ZPK_NHOOK_OFFSET);
+    unsigned ninterface = zpk_u16(h + ZPK_PROVIDES_OFFSET) + zpk_u16(h + ZPK_REQUIRES_OFFSET);
 
-    if (!image_size || !nblock || nblock > 2 ||
-        zpk_word(h + 56) != ZPK_INTERFACES_ABI || !zpk_valid_name((const char *)h + ZPK_NAME_OFFSET)) {
+    if (!image_size || !nblock || nblock > 2 || zpk_word(h + ZPK_ABI_OFFSET) != ZPK_INTERFACES_ABI ||
+        !zpk_valid_name(zpk_name_at(h + ZPK_NAME_OFFSET))) {
         return ZOIB_EBADMSG;
     }
 
@@ -158,7 +162,7 @@ static zoib_result parse_geometry(const uint8_t *h, unsigned available, unsigned
 }
 
 zoib_result zpk_parse_geometry(const void *src, unsigned available,
-                               const uint8_t build_id[16], struct zpk_geometry *out)
+                               const uint8_t build_id[ZPK_BUILD_SIZE], struct zpk_geometry *out)
 {
     if (!out) {
         return ZOIB_EBADMSG;
@@ -168,7 +172,7 @@ zoib_result zpk_parse_geometry(const void *src, unsigned available,
 }
 
 zoib_result zpk_check_metadata(const uint8_t *h, unsigned available, unsigned total,
-                               const uint8_t build_id[16], struct zpk_geometry *g)
+                               const uint8_t build_id[ZPK_BUILD_SIZE], struct zpk_geometry *g)
 {
     if (available > total) {
         return ZOIB_EBADMSG;
@@ -187,7 +191,7 @@ zoib_result zpk_check_metadata(const uint8_t *h, unsigned available, unsigned to
 }
 
 zoib_result zpk_parse_metadata(const void *prefix, unsigned available, unsigned total,
-                               const uint8_t build_id[16], struct zpk_metadata *metadata)
+                               const uint8_t build_id[ZPK_BUILD_SIZE], struct zpk_metadata *metadata)
 {
     const uint8_t *h = prefix;
     struct zpk_geometry g;
@@ -201,12 +205,12 @@ zoib_result zpk_parse_metadata(const void *prefix, unsigned available, unsigned 
         metadata->size = g.size;
         metadata->image_size = g.image_size;
         metadata->checksum = zpk_word(h + ZPK_SUM_OFFSET);
-        metadata->nblock = zpk_word(h + 36);
-        metadata->nfix = zpk_word(h + 40);
-        metadata->nhook = zpk_word(h + 44);
+        metadata->nblock = zpk_word(h + ZPK_NBLOCK_OFFSET);
+        metadata->nfix = zpk_word(h + ZPK_NFIX_OFFSET);
+        metadata->nhook = zpk_word(h + ZPK_NHOOK_OFFSET);
 
         for (unsigned i = 0; i < ZPK_NAME_SIZE; ++i) {
-            metadata->name[i] = (char)h[ZPK_NAME_OFFSET + i];
+            metadata->name.text[i] = (char)h[ZPK_NAME_OFFSET + i];
         }
 
         zpk_read_contract(h, &metadata->contract);

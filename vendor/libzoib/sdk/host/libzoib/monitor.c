@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <zlib.h>
 
+_Static_assert(sizeof(((struct zoib_package_info *)0)->build_id) == ZPK_BUILD_SIZE &&
+               sizeof(((struct zoib_status *)0)->build_id) == ZPK_BUILD_SIZE, "ZPK build ID size");
+_Static_assert(ZPK_NAME_SIZE + ZPK_KIND_SIZE == 16, "MONITOR active record prefix");
+_Static_assert(sizeof(zoib_string) > ZPK_NAME_SIZE && sizeof(zoib_string) > ZPK_KIND_SIZE,
+               "ZPK strings need room for a terminator");
+
 static zoib_result monitor_request(zoib_session *s, unsigned op, const void *args,
                                    unsigned size, struct reply *out)
 {
@@ -83,11 +89,29 @@ zoib_result zoib_status(zoib_session *s, struct zoib_status *out)
     return ZOIB_OK;
 }
 
+/* A ZPK name or kind has no terminator when full; zoib_string always has one. */
+static void to_string(zoib_string *out, const char *text, unsigned size)
+{
+    memset(out->text, 0, sizeof out->text);
+    memcpy(out->text, text, size);
+}
+
+/* The padded ZPK name of a valid package name. */
+static void to_name(struct zpk_name *out, const zoib_string *name)
+{
+    memset(out->text, 0, sizeof out->text);
+    for (unsigned i = 0; i < sizeof out->text && name->text[i]; ++i) {
+        out->text[i] = name->text[i];
+    }
+}
+
 static zoib_result decode_active(const uint8_t *p, const struct zoib_status *status,
                                  struct zoib_live_package *out)
 {
+    const struct zpk_name *name = zpk_name_at(p);
+    const struct zpk_kind *kind = zpk_kind_at(p + ZPK_NAME_SIZE);
     uint32_t base = get32(p + 16), size = get32(p + 20);
-    if (!zpk_valid_name((const char *)p) || !zpk_valid_kind((const char *)p + 8) ||
+    if (!zpk_valid_name(name) || !zpk_valid_kind(kind) ||
         !size || base % ZPK_ALIGN || base < status->arena_start || base >= status->arena_end ||
         size > status->arena_end - base) {
         return ZOIB_EBADMSG;
@@ -95,15 +119,15 @@ static zoib_result decode_active(const uint8_t *p, const struct zoib_status *sta
     *out = (struct zoib_live_package){
         .base = base, .size = size, .checksum = get32(p + 24), .crc = get32(p + 28)
     };
-    memcpy(out->name.text, p, ZPK_NAME_SIZE);
-    memcpy(out->kind.text, p + 8, 8);
+    to_string(&out->name, name->text, sizeof name->text);
+    to_string(&out->kind, kind->text, sizeof kind->text);
     return ZOIB_OK;
 }
 
 static int by_name(const void *p, const void *q)
 {
     const struct zoib_live_package *const *a = p, *const *b = q;
-    return memcmp((*a)->name.text, (*b)->name.text, ZPK_NAME_SIZE);
+    return strcmp((*a)->name.text, (*b)->name.text);
 }
 
 static int by_base(const void *p, const void *q)
@@ -227,7 +251,7 @@ static zoib_result inspect(const struct zoib_blob *blob, struct plan *plan)
     const uint8_t *p = blob->bytes;
     unsigned n = (unsigned)blob->size;
     struct zpk_metadata m;
-    zoib_result rv = zpk_parse_metadata(p, n, n, p + 16, &m);
+    zoib_result rv = zpk_parse_metadata(p, n, n, p + ZPK_BUILD_OFFSET, &m);
     if (rv != ZOIB_OK) {
         return rv;
     }
@@ -241,9 +265,9 @@ static zoib_result inspect(const struct zoib_blob *blob, struct plan *plan)
         return ZOIB_EINTEGRITY;
     }
     struct zoib_package_info *info = &plan->info;
-    memcpy(info->name.text, m.name, sizeof m.name);
-    memcpy(info->kind.text, m.contract.kind, sizeof m.contract.kind);
-    memcpy(info->build_id, p + 16, sizeof info->build_id);
+    to_string(&info->name, m.name.text, sizeof m.name.text);
+    to_string(&info->kind, m.contract.kind.text, sizeof m.contract.kind.text);
+    memcpy(info->build_id, p + ZPK_BUILD_OFFSET, sizeof info->build_id);
     info->size = n;
     info->image_size = m.image_size;
     info->checksum = m.checksum;
@@ -269,8 +293,8 @@ zoib_result zoib_pkg_info(const struct zoib_blob *blob, struct zoib_package_info
 
 static bool matches(const struct zoib_live_package *a, const struct zoib_package_info *p)
 {
-    return !memcmp(a->name.text, p->name.text, ZPK_NAME_SIZE) &&
-           !memcmp(a->kind.text, p->kind.text, 8) && a->size == p->image_size &&
+    return !strcmp(a->name.text, p->name.text) && !strcmp(a->kind.text, p->kind.text) &&
+           a->size == p->image_size &&
            a->checksum == p->checksum && a->crc == p->crc;
 }
 
@@ -318,7 +342,7 @@ static zoib_result deliver(zoib_session *s, const uint8_t *bytes, const struct z
     if (rv != ZOIB_OK) {
         return rv;
     }
-    if (memcmp(a.name.text, pkg->name.text, ZPK_NAME_SIZE)) {
+    if (strcmp(a.name.text, pkg->name.text)) {
         return ZOIB_EBADMSG;
     }
     if (!matches(&a, pkg)) {
@@ -349,13 +373,15 @@ zoib_result zoib_pkg_install(zoib_session *s, const struct zoib_blob *blob,
         return ZOIB_ERESIDENT;
     }
 
+    struct zpk_name name;
+    to_name(&name, &p->name);
     struct reply r;
-    rv = monitor_request(s, ZMON_FIND, p->name.text, ZPK_NAME_SIZE, &r);
+    rv = monitor_request(s, ZMON_FIND, &name, sizeof name, &r);
     if (rv != ZOIB_OK) {
         return rv;
     }
     if (r.size) {
-        if (r.size != ZMON_ACTIVE_BYTES || memcmp(r.data, p->name.text, ZPK_NAME_SIZE)) {
+        if (r.size != ZMON_ACTIVE_BYTES || !zpk_same_name(zpk_name_at(r.data), &name)) {
             return ZOIB_EBADMSG;
         }
         struct zoib_live_package a;

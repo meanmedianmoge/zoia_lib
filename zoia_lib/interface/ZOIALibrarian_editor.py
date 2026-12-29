@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QDoubleSpinBox,
     QGroupBox,
+    QSizePolicy,
     QScrollArea,
     QFormLayout,
     QAbstractItemView,
@@ -35,14 +36,14 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QMimeData
 from PySide6.QtGui import QDrag
-from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
+from zoia_lib.interface.drag_scroll import DragScroll
 from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID
 from zoia_lib.backend.patch_encode import PatchEncoder
 from zoia_lib.backend.zoib_layouts import (
-    change_option, matching_layouts, new_custom_module, remap_custom_connections,
+    change_option, matching_layouts, new_custom_module, remap_custom_connections, resolve_offline_jacks,
 )
 from zoia_lib.backend.stock_state import default_stock_state
-from zoia_lib.backend.utilities import exit_after, meipass
+from zoia_lib.backend.utilities import meipass
 
 MODULE_TREE_ROLE = Qt.UserRole + 1
 
@@ -55,19 +56,38 @@ class EditorButton(QPushButton):
         self.setObjectName("editor_btn")
 
 class PageLayoutCell(QLabel):
-    def __init__(self, page_index, position, on_drop, parent=None):
+    def __init__(self, page_index, position, on_drop, drag_scroll, parent=None):
         super().__init__(parent)
         self._page_index = page_index
         self._position = position
         self._on_drop = on_drop
+        self.drag_scroll = drag_scroll
         self.module_number = None
+        self.on_click = None
+        self.routing_editor = None
         self._drag_start_pos = None
         self.setAcceptDrops(True)
 
+    def contextMenuEvent(self, event):
+        if not self.routing_editor:
+            event.ignore()
+            return
+        event.accept()
+        if self.module_number is None:
+            self.routing_editor.add_context_menu(self._page_index, event.globalPos(), self._position)
+        else:
+            self.routing_editor.module_context_menu(self.module_number, event.globalPos())
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self._drag_start_pos = event.pos()
+            self._drag_start_pos = event.position().toPoint()
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._drag_start_pos is not None and self.on_click:
+            self.on_click(self._page_index, self._position, self.module_number)
+        self._drag_start_pos = None
+        super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
         if self.module_number is None:
@@ -76,8 +96,9 @@ class PageLayoutCell(QLabel):
             return
         if self._drag_start_pos is None:
             return
-        if (event.pos() - self._drag_start_pos).manhattanLength() < 8:
+        if (event.position().toPoint() - self._drag_start_pos).manhattanLength() < 8:
             return
+        self._drag_start_pos = None
         mime = QMimeData()
         mime.setData(
             "application/x-zoia-module",
@@ -85,22 +106,33 @@ class PageLayoutCell(QLabel):
         )
         drag = QDrag(self)
         drag.setMimeData(mime)
-        drag.exec(Qt.MoveAction)
+        scrolling = self.drag_scroll
+        scrolling.track()
+        try:
+            drag.exec(Qt.MoveAction)
+        finally:
+            scrolling.stop()
+            drag.deleteLater()
+
+    def _local_drag(self, event):
+        source = event.source()
+        return (isinstance(source, PageLayoutCell) and source.window() is self.window()
+                and event.mimeData().hasFormat("application/x-zoia-module"))
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat("application/x-zoia-module"):
+        if self._local_drag(event):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasFormat("application/x-zoia-module"):
+        if self._local_drag(event):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
-        if not event.mimeData().hasFormat("application/x-zoia-module"):
+        if not self._local_drag(event):
             event.ignore()
             return
         payload = bytes(event.mimeData().data("application/x-zoia-module")).decode("utf-8")
@@ -115,6 +147,202 @@ class PageLayoutCell(QLabel):
             self._on_drop(module_number, origin_pos, self._page_index, self._position)
         event.acceptProposedAction()
 
+class PageLayoutView(QWidget):
+    """The same scrollable page grids in Pads and the Classic layout window."""
+
+    def __init__(self, editor, on_click=None):
+        super().__init__()
+        self.editor = editor
+        self.on_click = on_click
+        self.layout_box = QVBoxLayout(self)
+        self.placeholder = QLabel("No page data to display.")
+        self.layout_box.addWidget(self.placeholder)
+
+        controls = QWidget()
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.addWidget(QLabel("Pages:"))
+        self.add_page = EditorButton("+")
+        self.remove_page = EditorButton("-")
+        self.add_page.setFixedWidth(28)
+        self.remove_page.setFixedWidth(28)
+        self.add_page.clicked.connect(editor._add_page_layout_page)
+        self.remove_page.clicked.connect(editor._remove_page_layout_page)
+        controls_layout.addWidget(self.add_page)
+        controls_layout.addWidget(self.remove_page)
+        self.notice = QLabel("Switch to Async to remove or rename pages.")
+        controls_layout.addWidget(self.notice)
+        controls_layout.addStretch()
+        self.layout_box.addWidget(controls)
+
+        self.scroll = QScrollArea()
+        self.drag_scroll = DragScroll(self.scroll)
+        self.scroll.setWidgetResizable(True)
+        self.container = None
+        body = QHBoxLayout()
+        body.addWidget(self.scroll, 1)
+        self.panel = QGroupBox("Zebu panel")
+        self.panel.setFixedWidth(182)
+        self.panel.hide()
+        self.panel_buttons = {}
+        self.panel_layout = QVBoxLayout(self.panel)
+        self.panel_layout.setSpacing(3)
+        body.addWidget(self.panel)
+        self.layout_box.addLayout(body, 1)
+
+    def _refresh_panel(self):
+        view = self.editor.routing_editor
+        for button in self.panel_buttons.values():
+            self.panel_layout.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+        self.panel_buttons.clear()
+        self.panel.setVisible(bool(view.doc.zebu))
+        for number, point in view.doc.zebu.items():
+            button = QPushButton(view.doc.panel_name(number))
+            button.setToolTip(view.doc.label(point.key))
+            button.setCheckable(True)
+            button.setChecked(point.key in (view.source, view.target))
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            button.setMinimumHeight(20)
+            color = view.rack.view.signal_color(point.key).name()
+            button.setStyleSheet(
+                "QPushButton {text-align: left; padding: 1px 6px; background: palette(base);"
+                "color: palette(text); border: 1px solid palette(mid);"
+                f"border-left: 4px solid {color};}}"
+                "QPushButton:checked, QPushButton:hover {background: palette(highlight);"
+                "color: palette(highlighted-text);}")
+            button.clicked.connect(lambda checked=False, p=point: self.on_click(127, p.cell, p.module))
+            button.setContextMenuPolicy(Qt.CustomContextMenu)
+            button.customContextMenuRequested.connect(
+                lambda pos, i=number, b=button: view.module_context_menu(i, b.mapToGlobal(pos)))
+            self.panel_buttons[point.key] = button
+            self.panel_layout.addWidget(button)
+
+    def refresh(self):
+        if self.on_click:
+            self._refresh_panel()
+        patch = self.editor._build_patch_dict()
+        live = bool(self.editor.routing_editor.live)
+        scroll = self.scroll
+        x, y = scroll.horizontalScrollBar().value(), scroll.verticalScrollBar().value()
+        old = scroll.takeWidget()
+        if old:
+            old.deleteLater()  # A drop handler on the old grid may still be running.
+        container = QWidget()
+        container.setObjectName("page_layout_grid")
+        pages_layout = QVBoxLayout(container)
+        self.container = container
+        self.placeholder.setVisible(not patch["modules"])
+        page_count = max(1, patch.get("pages_count", 1))
+        page_names = patch.get("pages", ["Page 1"])
+        while len(page_names) < page_count:
+            page_names.append(f"Page {len(page_names) + 1}")
+
+        # Build a map of modules per page.
+        modules_by_page = {idx: [] for idx in range(page_count)}
+        for module in patch["modules"]:
+            if "panel_key" in module:
+                continue
+            page = int(module.get("page", 0))
+            if page not in modules_by_page:
+                modules_by_page[page] = []
+            modules_by_page[page].append(module)
+
+        self.add_page.setEnabled(not live and page_count < 64)
+        self.remove_page.setEnabled(not live and page_count > 1 and not modules_by_page[page_count - 1])
+        self.notice.setVisible(live)
+
+        max_pos = 39
+        cols = 8
+
+        # Keep the trailing grid virtual until ZoiB confirms a move or insertion.
+        extra = live and self is self.editor.routing_editor.pads and page_count < 64
+        self.page_buttons = {}
+        self.new_page_button = None
+        for page_index in range(page_count + int(extra)):
+            page_group = QGroupBox()
+            page_group.setObjectName(f"page_group_{page_index}")
+            group_layout = QVBoxLayout(page_group)
+            header_layout = QHBoxLayout()
+            if page_index == page_count:
+                header_layout.addWidget(QLabel(f"Page {page_index + 1} — Add or drop a module to create this page"))
+                header_layout.addStretch()
+            else:
+                header_layout.addWidget(QLabel("Page Name:"))
+                page_name_edit = QLineEdit(page_names[page_index] or f"Page {page_index + 1}")
+                page_name_edit.setObjectName(f"page_name_{page_index}")
+                page_name_edit.setReadOnly(live)
+                page_name_edit.editingFinished.connect(
+                    lambda idx=page_index, edit=page_name_edit: self.editor._update_page_name(idx, edit.text())
+                )
+                header_layout.addWidget(page_name_edit)
+            if self is self.editor.routing_editor.pads:
+                control = self.editor.routing_editor.page_button(page_index)
+                self.page_buttons[page_index] = control
+                header_layout.addWidget(control)
+                if page_index == page_count:
+                    self.new_page_button = control
+            group_layout.addLayout(header_layout)
+
+            grid = QGridLayout()
+            grid.setSpacing(2)
+
+            # Initialize empty grid.
+            cells = {}
+            for pos in range(max_pos + 1):
+                row = pos // cols
+                col = pos % cols
+                cell = PageLayoutCell(
+                    page_index,
+                    pos,
+                    self.editor._on_page_layout_drop,
+                    self.drag_scroll,
+                )
+                cell.on_click = self.on_click
+                if self is self.editor.routing_editor.pads:
+                    cell.routing_editor = self.editor.routing_editor
+                cell.setText("")
+                cell.setMinimumSize(60, 24)
+                cell.setAlignment(Qt.AlignCenter)
+                cell.setStyleSheet("border: 1px solid #333333; background: #1b1b1b;")
+                grid.addWidget(cell, row, col)
+                cells[pos] = cell
+
+            for module in modules_by_page.get(page_index, []):
+                module_positions = self.editor._module_absolute_positions(
+                    module.get("mod_idx", 0),
+                    module,
+                )
+                color = module.get("color", "Blue")
+                text_color = "#ffffff" if color == "Blue" else "#000000"
+                label = module.get("name") or module.get("type") or "Module"
+                for offset, pos in enumerate(module_positions):
+                    if pos > max_pos:
+                        continue
+                    cell = cells.get(pos)
+                    if not cell:
+                        continue
+                    cell.module_number = module.get("number")
+                    cell.setStyleSheet(
+                        "border: 1px solid #333333; background: {}; color: {};".format(
+                            self.editor._get_color_hex(color),
+                            text_color,
+                        )
+                    )
+                    if offset == 0:
+                        cell.setText(label)
+                    else:
+                        cell.setText("")
+
+            group_layout.addLayout(grid)
+            pages_layout.addWidget(page_group)
+
+        scroll.setWidget(container)
+        scroll.horizontalScrollBar().setValue(x)
+        scroll.verticalScrollBar().setValue(y)
+
+
 class PatchBuilderEditor(QMainWindow):
     """Separate window for building a patch by selecting modules and configuring them."""
     def __init__(
@@ -127,7 +355,8 @@ class PatchBuilderEditor(QMainWindow):
         self.setWindowState(self.windowState() | Qt.WindowMaximized)
         self.msg = msg
         self.window = window
-        self.patch_dict = patch_dict  # For editing existing patches
+        # Local Storage also uses the decoded patch to draw its preview.
+        self.patch_dict = copy.deepcopy(patch_dict)
         self.patch_id = patch_id
         self.from_device = from_device
         self.zoib_catalog = (patch_dict or {}).get("zoib_catalog", {})
@@ -154,6 +383,21 @@ class PatchBuilderEditor(QMainWindow):
         # Create main container to hold everything
         main_container = QWidget()
         container_layout = QVBoxLayout(main_container)
+        warning = (patch_dict or {}).get("zoib_warning")
+        if not from_device and any(
+            m.get("mod_idx") == ZOIB_MODULE_ID for m in (patch_dict or {}).get("modules", [])
+        ):
+            if "zoib_catalog" not in self.patch_dict:
+                resolve_offline_jacks(self.patch_dict["modules"])
+            warning = (
+                "Offline ZoiB routing uses bundled layouts where the saved module data matches. "
+                "Check the active modules before importing. Stock firmware may show an empty patch."
+            )
+        if warning:
+            notice = QLabel(warning)
+            notice.setTextFormat(Qt.PlainText)
+            notice.setWordWrap(True)
+            container_layout.addWidget(notice)
         
         # Create the main layout for modules and details
         main_layout = QHBoxLayout()
@@ -194,7 +438,10 @@ class PatchBuilderEditor(QMainWindow):
         self.supermodule_delete_btn = EditorButton("Delete Selected Supermodule")
         self.supermodule_delete_btn.setEnabled(False)
         module_list_layout.addWidget(self.supermodule_delete_btn)
-        main_layout.addLayout(module_list_layout, 1)
+        self.browser = QWidget()
+        module_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.browser.setLayout(module_list_layout)
+        main_layout.addWidget(self.browser, 1)
 
         # Selected modules
         selected_layout = QVBoxLayout()
@@ -213,57 +460,38 @@ class PatchBuilderEditor(QMainWindow):
 
         # Module details panel (right side)
         details_layout = QVBoxLayout()
-        details_label = QLabel("Module Details:")
+        details_layout.addWidget(QLabel("Module Details:"))
         self.details_scroll = QScrollArea()
         self.details_scroll.setWidgetResizable(True)
         details_widget = QWidget()
+        details_widget.setObjectName("classic_details")
         self.details_layout = QVBoxLayout(details_widget)
         self.details_layout.addStretch()
         self.details_scroll.setWidget(details_widget)
-        details_layout.addWidget(details_label)
         details_layout.addWidget(self.details_scroll)
         main_layout.addLayout(details_layout, 2)
 
-        self.routing_graph = None
-        self.routing_window = None
-        self.routing_window_layout = None
-        self.routing_window_placeholder = None
-        self.routing_window_graph_widget = None
-        self._routing_is_building = False
-        self._routing_port_meta = {}
         self.page_layout_window = None
-        self.page_layout_window_layout = None
-        self.page_layout_window_placeholder = None
-        self.page_layout_window_scroll = None
-        self.page_layout_window_container = None
-        self.page_layout_controls = None
-        self.page_layout_add_btn = None
-        self.page_layout_remove_btn = None
-        container_layout.addLayout(main_layout, 1)
+        self.builder = QWidget()
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        self.builder.setLayout(main_layout)
+        self.routing_editor = None
 
-        # Bottom button layout
-        bottom_layout = QHBoxLayout()
-        self.toggle_routing_btn = EditorButton("Show Expanded Patch")
-        self.toggle_page_layout_btn = EditorButton("Show Page Layout")
-        self.export_btn = EditorButton("Export Patch")
-        bottom_layout.addStretch()
-        if hasattr(self.window, "show_midi_test"):
-            midi_test = EditorButton("MIDI Test…")
-            midi_test.clicked.connect(self._open_midi_test)
-            bottom_layout.addWidget(midi_test)
+        self.patch_actions = []
         if hasattr(self.window, "read_patch_from_zoia"):
             read_from_zoia = EditorButton("Read From ZOIA")
             read_from_zoia.clicked.connect(lambda: self.window.read_patch_from_zoia(self))
-            bottom_layout.addWidget(read_from_zoia)
-        if hasattr(self.window, "send_patch_to_zoia"):
-            send_to_zoia = EditorButton("Send to ZOIA")
-            send_to_zoia.clicked.connect(self._send_to_zoia)
-            bottom_layout.addWidget(send_to_zoia)
-        bottom_layout.addWidget(self.toggle_routing_btn)
-        bottom_layout.addWidget(self.toggle_page_layout_btn)
-        bottom_layout.addWidget(self.export_btn)
-        container_layout.addLayout(bottom_layout, 0)
-        
+            self.patch_actions.append(read_from_zoia)
+        self.send_to_zoia = EditorButton("Send to ZOIA")
+        self.send_to_zoia.clicked.connect(self._send_to_zoia)
+        self.send_to_zoia.setVisible(hasattr(self.window, "send_patch_to_zoia"))
+        self.export_btn = EditorButton("Export Patch")
+        self.patch_actions.extend((self.send_to_zoia, self.export_btn))
+        if hasattr(self.window, "show_midi_test"):
+            midi_test = EditorButton("MIDI Test…")
+            midi_test.clicked.connect(self._open_midi_test)
+            self.patch_actions.append(midi_test)
+
         # Set the main container as central widget
         self.setCentralWidget(main_container)
 
@@ -281,8 +509,6 @@ class PatchBuilderEditor(QMainWindow):
         self.selected_list.model().rowsMoved.connect(self._on_modules_moved)
         self.selected_list.customContextMenuRequested.connect(self._open_module_context_menu)
         self.export_btn.clicked.connect(self.export_patch)
-        self.toggle_routing_btn.clicked.connect(self.toggle_routing_view)
-        self.toggle_page_layout_btn.clicked.connect(self.toggle_page_layout_view)
         
         self._load_module_overrides()
 
@@ -307,6 +533,15 @@ class PatchBuilderEditor(QMainWindow):
                 child.setData(0, Qt.UserRole, fid)
                 group.addChild(child)
             self.module_list.currentItemChanged.connect(self._show_catalog_entry)
+
+        self.device_state = (self.patch_dict or {}).get("zoib_state") if from_device else None
+        from zoia_lib.interface.routing_editor import RoutingEditor
+        self.routing_editor = RoutingEditor(self)
+        container_layout.addWidget(self.routing_editor, 1)
+
+    def editor_transfer_finished(self, worker):
+        if self.routing_editor:
+            self.routing_editor.transfer_finished(worker)
 
     def _show_catalog_entry(self, item, previous):
         fid = item.data(0, Qt.UserRole) if item and item.data(0, MODULE_TREE_ROLE) is None else None
@@ -334,6 +569,14 @@ class PatchBuilderEditor(QMainWindow):
         self.details_layout.addWidget(details)
         self.details_layout.addStretch()
 
+    def _new_module_config(self, mod_id, *, device_defaults=False):
+        if not mod_id.startswith("zoib:"):
+            return (self._default_module_config_base(mod_id) if device_defaults
+                    else self._default_module_config(mod_id))
+        fid = int(mod_id.split(":")[1])
+        return new_custom_module(fid, self.zoib_catalog[fid], self.zoib_layouts[fid],
+                                 None if device_defaults else self.module_overrides.get(mod_id))
+
     def add_selected_module(self):
         item = self.module_list.currentItem()
         if not item:
@@ -344,15 +587,18 @@ class PatchBuilderEditor(QMainWindow):
             if fid not in self.zoib_layouts:
                 return
             mod_id = f"zoib:{fid}"
-            config = new_custom_module(fid, self.zoib_catalog[fid], self.zoib_layouts[fid],
-                                       self.module_overrides.get(mod_id))
         elif mod_id in ("category", "supermodule_category"):
             return
-        elif mod_id == "supermodule":
+        if self.routing_editor.live:
+            if mod_id == "supermodule":
+                self.routing_editor.add_from_classic(f"super:{item.data(0, Qt.UserRole)}")
+            else:
+                self.routing_editor.add_from_classic(mod_id)
+            return
+        if mod_id == "supermodule":
             self._add_supermodule_from_tree(item)
             return
-        else:
-            config = self._default_module_config(mod_id)
+        config = self._new_module_config(mod_id)
         insert_row = len(self.selected_modules)
         self._assign_module_position(config, mod_id=mod_id)
         self.selected_modules.append((mod_id, config))
@@ -542,6 +788,12 @@ class PatchBuilderEditor(QMainWindow):
 
     def remove_selected_module(self):
         """Remove the currently selected module from the patch."""
+        if self.routing_editor.live:
+            index = self.selected_list.currentRow()
+            if index >= 0 and self.selected_list.selectedItems():
+                self.routing_editor.module.setCurrentIndex(index)
+                self.routing_editor._remove_module()
+            return
         selected_items = self.selected_list.selectedItems()
         if not selected_items:
             QMessageBox.warning(self, "No Selection", "Please select a module to remove.")
@@ -739,15 +991,17 @@ class PatchBuilderEditor(QMainWindow):
                     new_conn.pop("dest_block_raw", None)
                 self.connections.append(new_conn)
 
-    def _resolve_inserted_supermodule_cc_conflicts(self, start_index, count):
+    def _resolve_inserted_supermodule_cc_conflicts(self, start_index, count, modules=None):
+        if modules is None:
+            modules = self.selected_modules
         if count <= 0 or start_index < 0:
             return
-        end_index = min(start_index + count, len(self.selected_modules))
+        end_index = min(start_index + count, len(modules))
         if start_index >= end_index:
             return
 
         used = set()
-        for idx, (_mod_id, config) in enumerate(self.selected_modules):
+        for idx, (_mod_id, config) in enumerate(modules):
             if start_index <= idx < end_index:
                 continue
             cc_map = config.get("starred_cc")
@@ -768,7 +1022,7 @@ class PatchBuilderEditor(QMainWindow):
             return None
 
         for idx in range(start_index, end_index):
-            _mod_id, config = self.selected_modules[idx]
+            _mod_id, config = modules[idx]
             starred_params = config.get("starred_params")
             if not starred_params:
                 continue
@@ -976,6 +1230,8 @@ class PatchBuilderEditor(QMainWindow):
             self.clear_module_details()
             return
         
+        if self.routing_editor:
+            self.routing_editor.classic_selected(current_row)
         self.current_module_index = current_row
         mod_id, config = self.selected_modules[current_row]
         self.show_module_details(mod_id, config, current_row)
@@ -983,12 +1239,9 @@ class PatchBuilderEditor(QMainWindow):
     def show_module_details(self, mod_id, config, module_index):
         """Display details and editable parameters for the selected module."""
         self._reset_details_container()
-
-        # Clear parameter control references
         self.param_controls = {}
-
         mod = self.module_index[mod_id]
-        module_type = mod.get("name", "")
+        module_type = self._module_type_label(mod_id, config)
         display_name = self._module_display_name(mod_id, config)
         # Module info header
         if display_name and display_name != module_type:
@@ -1008,6 +1261,17 @@ class PatchBuilderEditor(QMainWindow):
             info_label.setToolTip(html.escape("\n".join(points)).replace("\n", "<br>"))
         cpu_label = QLabel("CPU: Unknown" if custom else f"CPU: {mod['cpu']}")
         self.details_layout.addWidget(cpu_label)
+
+        if self.routing_editor and self.routing_editor.live:
+            sections = []
+            for title in ("Options", "Parameters", "Connections"):
+                group = QGroupBox(title)
+                sections.append(QVBoxLayout(group))
+                self.details_layout.addWidget(group)
+            options, parameters, connections = sections
+            self.routing_editor.show_live_details(module_index, parameters, connections, options)
+            self.details_layout.addStretch()
+            return
 
         override_row = QHBoxLayout()
         save_override_btn = EditorButton("Save as Default Override")
@@ -1068,6 +1332,8 @@ class PatchBuilderEditor(QMainWindow):
             config["parameters_raw"][index] = round(value * 65535)
             name = f"param_{index}"
         config.setdefault("parameters", {})[name] = value
+        if self.routing_editor:
+            self.routing_editor.classic_changed()
 
     @staticmethod
     def _custom_param_names(config):
@@ -1087,7 +1353,8 @@ class PatchBuilderEditor(QMainWindow):
             if "parameters" not in config:
                 config["parameters"] = {}
             normalized_value = value / 100.0
-            self._set_parameter(config, param_name, normalized_value)
+            if not self.routing_editor.classic_parameter(module_index, param_name, normalized_value):
+                self._set_parameter(config, param_name, normalized_value)
         
         # Update spinbox without triggering its signal
         control_key = f"{module_index}_{param_name}"
@@ -1109,7 +1376,8 @@ class PatchBuilderEditor(QMainWindow):
             mod_id, config = self.selected_modules[module_index]
             if "parameters" not in config:
                 config["parameters"] = {}
-            self._set_parameter(config, param_name, value)
+            if not self.routing_editor.classic_parameter(module_index, param_name, value):
+                self._set_parameter(config, param_name, value)
         
         # Update slider without triggering its signal
         control_key = f"{module_index}_{param_name}"
@@ -1585,6 +1853,15 @@ class PatchBuilderEditor(QMainWindow):
         self.window.show_midi_test(self._build_patch_dict())
 
     def _send_to_zoia(self):
+        if self.routing_editor.midi and not self.routing_editor.review_send():
+            return
+        if any(config.get("zoib_placeholder") for _, config in self.selected_modules):
+            QMessageBox.warning(
+                self, "Reload the Original Patch",
+                "This copy still contains “unknown fn” and may have lost connections. "
+                "Load the missing modules, reload the original patch on ZOIA, then use Read From ZOIA again.",
+            )
+            return
         try:
             patch = self._build_patch_dict()
             image = PatchEncoder().encode(patch, param_order_mode="order", terminate_names=True)
@@ -1592,10 +1869,14 @@ class PatchBuilderEditor(QMainWindow):
             QMessageBox.critical(self, "Could Not Prepare Patch", str(error))
             return
         self.window.send_patch_to_zoia(patch["name"], bytes(image), self)
+        if self.routing_editor.midi:
+            self.routing_editor.upload_started()
 
     def closeEvent(self, event):
-        if self.routing_window and self.routing_window.isVisible():
-            self.routing_window.close()
+        if self.routing_editor and self.routing_editor.busy:
+            self.statusBar().showMessage("Wait for the MIDI operation to finish before closing.")
+            event.ignore()
+            return
         if self.page_layout_window and self.page_layout_window.isVisible():
             self.page_layout_window.close()
         self._notify_close_refresh()
@@ -1630,6 +1911,14 @@ class PatchBuilderEditor(QMainWindow):
                 if module["mod_idx"] != ZOIB_MODULE_ID:
                     self._normalize_options_order(mod_id, module)
                     self._remap_params_from_block_order(mod_id, module)
+                    # The visualizer rounds knobs to two decimals. Live writes
+                    # compare the previous 16-bit setting on the pedal.
+                    raw = module.get("parameters_raw", [])
+                    names = PatchEncoder._get_param_order(module, len(raw))
+                    if len(raw) == len(names):
+                        for name, value in zip(names, raw):
+                            if module["parameters"].get(name) == round(value / 65535, 2):
+                                module["parameters"][name] = value / 65535
                 self._apply_starred_params(mod_id, module, starred)
                 # Store the full module dict from the patch (includes parameters)
                 self.selected_modules.append((mod_id, module))
@@ -1669,8 +1958,10 @@ class PatchBuilderEditor(QMainWindow):
         connections = list(self.connections)
         pages = ["Page 1"]
         starred = []
-        if self.patch_dict:
-            pages = self.patch_dict.get("pages", ["Page 1"])
+        if self._pending_pages is not None:
+            pages = list(self._pending_pages)
+        elif self.patch_dict:
+            pages = list(self.patch_dict.get("pages", ["Page 1"]))
         starred = self._build_starred_params()
 
         max_page = 0
@@ -1679,8 +1970,6 @@ class PatchBuilderEditor(QMainWindow):
         while len(pages) < max_page + 1:
             pages.append("")
 
-        if self._pending_pages is not None:
-            pages = list(self._pending_pages)
         if self._pending_page_names:
             pages = list(pages)
             for idx, name in self._pending_page_names.items():
@@ -2135,10 +2424,13 @@ class PatchBuilderEditor(QMainWindow):
         self._refresh_current_details()
         self._refresh_routing_view()
 
+    def _module_type_label(self, mod_id, config):
+        if config and config.get("zoib_placeholder"):
+            return f"unknown fn #{config['function_id']}"
+        return self.module_index.get(str(mod_id), {}).get("name", "")
+
     def _module_display_name(self, mod_id, config):
-        mod_id = str(mod_id)
-        mod = self.module_index.get(mod_id, {})
-        return config.get("name") if config and config.get("name") else mod.get("name", "")
+        return (config or {}).get("name") or self._module_type_label(mod_id, config)
 
     def _module_description(self, mod_id):
         mod = self.module_index.get(str(mod_id), {})
@@ -2156,8 +2448,7 @@ class PatchBuilderEditor(QMainWindow):
         return f"<b>{name}</b>"
 
     def _build_selected_list_item(self, mod_id, config):
-        mod = self.module_index.get(str(mod_id), {})
-        module_type = mod.get("name", "")
+        module_type = self._module_type_label(mod_id, config)
         custom_name = config.get("name") if isinstance(config, dict) else None
         custom_name = custom_name.strip() if isinstance(custom_name, str) else ""
 
@@ -2262,7 +2553,7 @@ class PatchBuilderEditor(QMainWindow):
         max_pos = 39
         page = config.get("page", 0) if preferred_page is None else preferred_page
         occupied_by_page = self._occupied_positions(ignore_index=module_index)
-        max_page = max(occupied_by_page.keys(), default=0)
+        max_page = max(page, max(occupied_by_page.keys(), default=0))
 
         if span > max_pos + 1:
             config["position"] = [0]
@@ -2279,7 +2570,7 @@ class PatchBuilderEditor(QMainWindow):
                 positions = [candidate + rel for rel in rel_positions]
                 if any(pos < 0 or pos > max_pos for pos in positions):
                     continue
-                if self._is_positions_free(current_page, positions, module_index):
+                if occupied_by_page.get(current_page, set()).isdisjoint(positions):
                     config["position"] = [candidate]
                     config["page"] = current_page
                     return
@@ -2598,23 +2889,7 @@ class PatchBuilderEditor(QMainWindow):
         options_group = QGroupBox("Module Options")
         options_grid = QGridLayout(options_group)
 
-        color_names = [
-            "Blue",
-            "Green",
-            "Red",
-            "Yellow",
-            "Aqua",
-            "Magenta",
-            "White",
-            "Orange",
-            "Lima",
-            "Surf",
-            "Sky",
-            "Purple",
-            "Pink",
-            "Peach",
-            "Mango",
-        ]
+        color_names = [PatchBinary._get_color_name(i) for i in range(1, 16)]
         current_color = config.get("color", "Blue")
         color_combo = QComboBox()
         color_combo.blockSignals(True)
@@ -2789,6 +3064,7 @@ class PatchBuilderEditor(QMainWindow):
             param_h_layout.addWidget(param_label)
 
             param_slider = QSlider(Qt.Horizontal)
+            param_slider.setTracking(False)
             param_slider.setMinimum(0)
             param_slider.setMaximum(100)
             param_slider.setValue(int(param_value * 100))
@@ -2799,6 +3075,8 @@ class PatchBuilderEditor(QMainWindow):
             param_spinbox = QDoubleSpinBox()
             param_spinbox.setMinimum(0.0)
             param_spinbox.setMaximum(1.0)
+            param_spinbox.setDecimals(5)
+            param_spinbox.setKeyboardTracking(False)
             param_spinbox.setSingleStep(0.01)
             param_spinbox.setValue(param_value)
             param_spinbox.setProperty("param_name", param_name)
@@ -2855,6 +3133,7 @@ class PatchBuilderEditor(QMainWindow):
     def _reset_details_container(self):
         old_widget = self.details_scroll.takeWidget()
         new_widget = QWidget()
+        new_widget.setObjectName("classic_details")
         self.details_layout = QVBoxLayout(new_widget)
         self.details_scroll.setWidget(new_widget)
         if old_widget is not None:
@@ -2874,6 +3153,17 @@ class PatchBuilderEditor(QMainWindow):
         mod_id, config = self.selected_modules[module_index]
         if config.get("mod_idx") == ZOIB_MODULE_ID:
             return
+        try:
+            self._update_stock_config(mod_id, config)
+        except (KeyError, IndexError, TypeError, ValueError):
+            return
+        if config.get("position"):
+            positions = self._module_absolute_positions(mod_id, config)
+            if not self._is_positions_free(config.get("page", 0), positions, module_index):
+                self._assign_module_position(config, mod_id=mod_id, module_index=module_index)
+
+    def _update_stock_config(self, mod_id, config):
+        """Recalculate a stock configuration without moving or publishing it."""
         if "options" not in config:
             config["options"] = {}
         self._normalize_options_order(mod_id, config)
@@ -2882,11 +3172,7 @@ class PatchBuilderEditor(QMainWindow):
             "version": config.get("version", 1),
             "options": config.get("options", {}),
         }
-        try:
-            blocks = self._patch_binary._calc_blocks(module_stub)
-        except Exception:
-            return
-
+        blocks = self._patch_binary._calc_blocks(module_stub)
         config["blocks"] = blocks
         existing_params = config.get("parameters", {})
         new_params = {}
@@ -2908,10 +3194,6 @@ class PatchBuilderEditor(QMainWindow):
             }
         if config.get("params_auto"):
             config["params"] = len(new_params)
-        if config.get("position"):
-            positions = self._module_absolute_positions(mod_id, config)
-            if not self._is_positions_free(config.get("page", 0), positions, module_index):
-                self._assign_module_position(config, mod_id=mod_id, module_index=module_index)
 
     def _normalize_options_order(self, mod_id, config):
         options_def = self.module_index.get(str(mod_id), {}).get("options", {})
@@ -2926,13 +3208,6 @@ class PatchBuilderEditor(QMainWindow):
                 ordered[name] = values[0]
         if ordered:
             config["options"] = ordered
-
-    def toggle_routing_view(self):
-        if self.routing_window and self.routing_window.isVisible():
-            self.routing_window.close()
-            return
-        self._open_routing_window()
-        self._refresh_routing_view()
 
     def toggle_page_layout_view(self):
         if self.page_layout_window and self.page_layout_window.isVisible():
@@ -2957,161 +3232,19 @@ class PatchBuilderEditor(QMainWindow):
         self.page_layout_window.setAttribute(Qt.WA_DeleteOnClose, True)
         self.page_layout_window.destroyed.connect(self._on_page_layout_window_closed)
 
-        window_container = QWidget()
-        self.page_layout_window_layout = QVBoxLayout(window_container)
-        self.page_layout_window_placeholder = QLabel("No page data to display.")
-        self.page_layout_window_layout.addWidget(self.page_layout_window_placeholder)
-
-        controls = QWidget()
-        controls_layout = QHBoxLayout(controls)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.addWidget(QLabel("Pages:"))
-        self.page_layout_add_btn = EditorButton("+")
-        self.page_layout_remove_btn = EditorButton("-")
-        self.page_layout_add_btn.setFixedWidth(28)
-        self.page_layout_remove_btn.setFixedWidth(28)
-        self.page_layout_add_btn.clicked.connect(self._add_page_layout_page)
-        self.page_layout_remove_btn.clicked.connect(self._remove_page_layout_page)
-        controls_layout.addWidget(self.page_layout_add_btn)
-        controls_layout.addWidget(self.page_layout_remove_btn)
-        controls_layout.addStretch()
-        self.page_layout_controls = controls
-        self.page_layout_window_layout.addWidget(controls)
-
-        self.page_layout_window_scroll = QScrollArea()
-        self.page_layout_window_scroll.setWidgetResizable(True)
-        self.page_layout_window_container = QWidget()
-        self.page_layout_window_scroll.setWidget(self.page_layout_window_container)
-        self.page_layout_window_layout.addWidget(self.page_layout_window_scroll)
-
-        self.page_layout_window.setCentralWidget(window_container)
+        self.page_layout_window.setCentralWidget(self.create_page_layout())
         self.page_layout_window.resize(900, 700)
         self.page_layout_window.show()
 
+    def create_page_layout(self, on_click=None):
+        return PageLayoutView(self, on_click)
+
     def _on_page_layout_window_closed(self, _obj=None):
         self.page_layout_window = None
-        self.page_layout_window_layout = None
-        self.page_layout_window_placeholder = None
-        self.page_layout_window_scroll = None
-        self.page_layout_window_container = None
-        self.page_layout_controls = None
-        self.page_layout_add_btn = None
-        self.page_layout_remove_btn = None
 
     def _refresh_page_layout_view(self):
-        if not (self.page_layout_window and self.page_layout_window.isVisible()):
-            return
-
-        patch = self._build_patch_dict()
-        if not patch["modules"]:
-            if self.page_layout_window_placeholder:
-                self.page_layout_window_placeholder.setText("No page data to display.")
-            if self.page_layout_remove_btn:
-                self.page_layout_remove_btn.setEnabled(False)
-            return
-
-        if self.page_layout_window_placeholder:
-            self.page_layout_window_placeholder.setText("")
-
-        if self.page_layout_window_scroll is None:
-            return
-
-        container = QWidget()
-        pages_layout = QVBoxLayout(container)
-        old_container = self.page_layout_window_container
-        self.page_layout_window_container = container
-        self.page_layout_window_scroll.setWidget(container)
-        if old_container is not None:
-            try:
-                old_container.setParent(None)
-                old_container.deleteLater()
-            except RuntimeError:
-                pass
-
-        page_count = max(1, patch.get("pages_count", 1))
-        page_names = patch.get("pages", ["Page 1"])
-        while len(page_names) < page_count:
-            page_names.append(f"Page {len(page_names) + 1}")
-
-        # Build a map of modules per page.
-        modules_by_page = {idx: [] for idx in range(page_count)}
-        for module in patch["modules"]:
-            page = int(module.get("page", 0))
-            if page not in modules_by_page:
-                modules_by_page[page] = []
-            modules_by_page[page].append(module)
-
-        if self.page_layout_remove_btn:
-            last_page_modules = modules_by_page.get(page_count - 1, [])
-            self.page_layout_remove_btn.setEnabled(len(last_page_modules) == 0 and page_count > 1)
-
-        max_pos = 39
-        cols = 8
-        rows = (max_pos + 1) // cols
-
-        for page_index in range(page_count):
-            page_group = QGroupBox()
-            page_group.setObjectName(f"page_group_{page_index}")
-            group_layout = QVBoxLayout(page_group)
-            header_layout = QHBoxLayout()
-            page_label = QLabel("Page Name:")
-            page_name_edit = QLineEdit(page_names[page_index] or f"Page {page_index + 1}")
-            page_name_edit.setObjectName(f"page_name_{page_index}")
-            page_name_edit.editingFinished.connect(
-                lambda idx=page_index, edit=page_name_edit: self._update_page_name(idx, edit.text())
-            )
-            header_layout.addWidget(page_label)
-            header_layout.addWidget(page_name_edit)
-            group_layout.addLayout(header_layout)
-
-            grid = QGridLayout()
-            grid.setSpacing(2)
-
-            # Initialize empty grid.
-            cells = {}
-            for pos in range(max_pos + 1):
-                row = pos // cols
-                col = pos % cols
-                cell = PageLayoutCell(
-                    page_index,
-                    pos,
-                    self._on_page_layout_drop,
-                )
-                cell.setText("")
-                cell.setMinimumSize(60, 24)
-                cell.setAlignment(Qt.AlignCenter)
-                cell.setStyleSheet("border: 1px solid #333333; background: #1b1b1b;")
-                grid.addWidget(cell, row, col)
-                cells[pos] = cell
-
-            for module in modules_by_page.get(page_index, []):
-                module_positions = self._module_absolute_positions(
-                    module.get("mod_idx", 0),
-                    module,
-                )
-                color = module.get("color", "Blue")
-                text_color = "#ffffff" if color == "Blue" else "#000000"
-                label = module.get("name") or module.get("type") or "Module"
-                for offset, pos in enumerate(module_positions):
-                    if pos > max_pos:
-                        continue
-                    cell = cells.get(pos)
-                    if not cell:
-                        continue
-                    cell.module_number = module.get("number")
-                    cell.setStyleSheet(
-                        "border: 1px solid #333333; background: {}; color: {};".format(
-                            self._get_color_hex(color),
-                            text_color,
-                        )
-                    )
-                    if offset == 0:
-                        cell.setText(label)
-                    else:
-                        cell.setText("")
-
-            group_layout.addLayout(grid)
-            pages_layout.addWidget(page_group)
+        if self.page_layout_window and self.page_layout_window.isVisible():
+            self.page_layout_window.centralWidget().refresh()
 
     def _module_positions_for_index(self, module_index):
         if module_index < 0 or module_index >= len(self.selected_modules):
@@ -3123,7 +3256,7 @@ class PatchBuilderEditor(QMainWindow):
     def _occupied_positions_exact(self, page, ignore_index=None):
         occupied = set()
         for idx in range(len(self.selected_modules)):
-            if ignore_index is not None and idx == ignore_index:
+            if idx == ignore_index or "panel_key" in self.selected_modules[idx][1]:
                 continue
             positions, mod_page = self._module_positions_for_index(idx)
             if mod_page != page:
@@ -3132,12 +3265,18 @@ class PatchBuilderEditor(QMainWindow):
         return occupied
 
     def _move_module_to_position(self, module_index, target_page, target_pos, origin_pos=None):
-        positions, _old_page = self._module_positions_for_index(module_index)
+        view = self.routing_editor
+        extra = bool(view.live) and view.tabs.currentWidget() in (view.pads, view.rack)
+        if view.busy or not 0 <= target_page < min(64, len(view.doc.pages) + int(extra)):
+            return
+        positions, old_page = self._module_positions_for_index(module_index)
         if not positions:
             return
         if origin_pos is None:
             origin_pos = min(positions)
         delta = int(target_pos) - int(origin_pos)
+        if origin_pos not in positions or (not delta and old_page == target_page):
+            return
         new_positions = [p + delta for p in positions]
 
         max_pos = 39
@@ -3148,48 +3287,41 @@ class PatchBuilderEditor(QMainWindow):
         if any(p in occupied for p in new_positions):
             return
 
-        mod_id, config = self.selected_modules[module_index]
-        if isinstance(config.get("position"), list) and len(config.get("position")) > 1:
-            config["position"] = new_positions
-        else:
-            config["position"] = [min(new_positions)]
-        config["page"] = int(target_page)
-        self._refresh_current_details()
-        self._refresh_page_layout_view()
-        self._refresh_routing_view()
+        _, config = self.selected_modules[module_index]
+        if "panel_key" in config:
+            return
+        self.routing_editor.move_module(module_index, target_page, new_positions)
 
     def _on_page_layout_drop(self, module_number, origin_pos, target_page, target_pos):
         self._move_module_to_position(module_number, target_page, target_pos, origin_pos=origin_pos)
 
     def _update_page_name(self, page_index, name):
-        if page_index < 0:
+        if self.routing_editor.live or not 0 <= page_index < 64:
+            return
+        pages = self._build_patch_dict()["pages"]
+        if page_index < len(pages) and name.strip() == (pages[page_index] or f"Page {page_index + 1}"):
             return
         self._ensure_pending_pages()
         while len(self._pending_pages) <= page_index:
             self._pending_pages.append("")
         self._pending_pages[int(page_index)] = name.strip()
         self._pending_page_names[int(page_index)] = name.strip()
+        self.routing_editor.pages_changed()
 
     def _ensure_pending_pages(self):
-        if self._pending_pages is not None:
-            return
-        pages = ["Page 1"]
-        if self.patch_dict:
-            pages = self.patch_dict.get("pages", ["Page 1"])
-        max_page = 0
-        for _, config in self.selected_modules:
-            max_page = max(max_page, int(config.get("page", 0)))
-        while len(pages) < max_page + 1:
-            pages.append("")
-        self._pending_pages = list(pages)
+        self._pending_pages = self._build_patch_dict()["pages"]
 
     def _add_page_layout_page(self):
+        if self.routing_editor.live or len(self.routing_editor.doc.pages) >= 64:
+            return
         self._ensure_pending_pages()
         next_index = len(self._pending_pages) + 1
         self._pending_pages.append(f"Page {next_index}")
-        self._refresh_page_layout_view()
+        self.routing_editor.pages_changed(refresh=True)
 
     def _remove_page_layout_page(self):
+        if self.routing_editor.live:
+            return
         self._ensure_pending_pages()
         if len(self._pending_pages) <= 1:
             return
@@ -3198,351 +3330,11 @@ class PatchBuilderEditor(QMainWindow):
             return
         self._pending_pages.pop()
         self._pending_page_names.pop(last_index, None)
-        self._refresh_page_layout_view()
-
-    def _open_routing_window(self):
-        if self.routing_window and self.routing_window.isVisible():
-            self.routing_window.raise_()
-            self.routing_window.activateWindow()
-            return
-        
-        if self.patch_dict is None:
-            name = "New Patch"
-        else:
-            name = self.patch_dict.get("name", "New Patch")
-
-        self.routing_window = QMainWindow(self)
-        self.routing_window.setWindowTitle("Patch Expander - {}".format(name))
-        self.routing_window.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.routing_window.destroyed.connect(self._on_routing_window_closed)
-
-        window_container = QWidget()
-        self.routing_window_layout = QVBoxLayout(window_container)
-        self.routing_window_placeholder = QLabel("No routing data to display.")
-        self.routing_window_layout.addWidget(self.routing_window_placeholder)
-        self.routing_window_graph_widget = None
-
-        self.routing_window.setCentralWidget(window_container)
-        self.routing_window.resize(900, 700)
-        self.routing_window.show()
-
-    def _on_routing_window_closed(self, _obj=None):
-        self.routing_window = None
-        self.routing_window_layout = None
-        self.routing_window_placeholder = None
-        self.routing_window_graph_widget = None
+        self.routing_editor.pages_changed(refresh=True)
 
     def _refresh_routing_view(self):
-        if not (self.routing_window and self.routing_window.isVisible()):
-            if self.page_layout_window and self.page_layout_window.isVisible():
-                self._refresh_page_layout_view()
-            return
-
-        layout = self.routing_window_layout
-        placeholder = self.routing_window_placeholder
-        if self.routing_window_graph_widget:
-            layout.removeWidget(self.routing_window_graph_widget)
-            self.routing_window_graph_widget.setParent(None)
-            self.routing_window_graph_widget.deleteLater()
-            self.routing_window_graph_widget = None
-
-        patch = self._build_patch_dict()
-        if not patch["modules"]:
-            placeholder.setText("No routing data to display.")
-            if placeholder.parent() is None:
-                layout.addWidget(placeholder)
-            return
-
-        placeholder.setText("")
-        self.routing_graph = NodeGraph()
-        self.routing_graph.set_acyclic(False)
-        setup_context_menu(self.routing_graph)
-        self.routing_graph.register_nodes([BaseNode])
-        self.routing_graph.viewer().use_alt_navigation = False
-        self.routing_window_graph_widget = self.routing_graph.widget
-        layout.addWidget(self.routing_window_graph_widget)
-        self._bind_routing_graph_signals()
-
-        nodes = {}
-        self._routing_port_meta = {}
-        for module in patch["modules"]:
-            node = self.routing_graph.create_node(
-                "nodeGraphQt.nodes.BaseNode",
-                name=(module["type"] if module["name"] == "" else module["name"]),
-                color=self._get_color_hex(module["color"]),
-                text_color="000000" if module["color"] != "Blue" else "ffffff",
-            )
-            inp, outp, in_pos, out_pos = [], [], [], []
-            for key, param in module["blocks"].items():
-                direction = param.get("type", "").split("_")[-1]
-                if direction == "in" or (not param.get("type") and ("in" in key or param.get("isParam"))):
-                    node.add_input(key, multi_input=True)
-                    inp.append(key)
-                    in_pos.append(int(param["position"]))
-                elif direction == "out" or (not param.get("type") and "out" in key):
-                    node.add_output(key)
-                    outp.append(key)
-                    out_pos.append(int(param["position"]))
-            nodes[module["number"]] = node, inp, outp, in_pos, out_pos
-            self._register_routing_ports(module["number"], node, in_pos, out_pos)
-
-        def node_pos_map(node):
-            inpts = node[1]
-            outps = node[2]
-            in_pos = node[3]
-            out_pos = node[4]
-            node_pos_start = [x for x in range(0, len(inpts))]
-            node_pos_end = [x for x in range(0, len(outps))]
-            data_input = dict(zip(in_pos, node_pos_start))
-            data_output = dict(zip(out_pos, node_pos_end))
-            return {**data_input, **data_output}
-
-        data = []
-        for _, node in nodes.items():
-            data.append(node_pos_map(node))
-
-        @exit_after(3)
-        def make_connections(mod, block, nmod, nblock, src, dest):
-            try:
-                nodes[int(mod)][0].set_output(
-                    src[int(block)], nodes[int(nmod)][0].input(dest[int(nblock)])
-                )
-            except (KeyError, IndexError):
-                pass
-
-        self._routing_is_building = True
-        try:
-            for conn in patch["connections"]:
-                mod, block = conn["source"].split(".")
-                nmod, nblock = conn["destination"].split(".")
-                src = data[int(mod)]
-                dest = data[int(nmod)]
-                try:
-                    make_connections(mod, block, nmod, nblock, src, dest)
-                except KeyboardInterrupt:
-                    break
-        finally:
-            self._routing_is_building = False
-
-        try:
-            self.routing_graph.auto_layout_nodes()
-        except (KeyError, RecursionError):
-            self.routing_graph.reset_zoom()
-        self.routing_graph.fit_to_selection()
-        if self.page_layout_window and self.page_layout_window.isVisible():
-            self._refresh_page_layout_view()
-
-    def _bind_routing_graph_signals(self):
-        if not self.routing_graph:
-            return
-        signals = getattr(self.routing_graph, "signals", None)
-        if signals:
-            if hasattr(signals, "connection_created"):
-                signals.connection_created.connect(self._on_routing_connection_created)
-            if hasattr(signals, "connection_deleted"):
-                signals.connection_deleted.connect(self._on_routing_connection_deleted)
-            if hasattr(signals, "connection_changed"):
-                signals.connection_changed.connect(self._on_routing_connection_changed)
-            if hasattr(signals, "port_connected"):
-                signals.port_connected.connect(self._on_routing_connection_created)
-            if hasattr(signals, "port_disconnected"):
-                signals.port_disconnected.connect(self._on_routing_connection_deleted)
-        if hasattr(self.routing_graph, "port_connected"):
-            self.routing_graph.port_connected.connect(self._on_routing_connection_created)
-        if hasattr(self.routing_graph, "port_disconnected"):
-            self.routing_graph.port_disconnected.connect(self._on_routing_connection_deleted)
-
-    def _register_routing_ports(self, module_index, node, in_pos, out_pos):
-        mod_id, cfg = self.selected_modules[int(module_index)]
-        for idx, pos in enumerate(in_pos):
-            try:
-                port = node.input(idx)
-            except Exception:
-                continue
-            block_type = self._block_type_for_module(mod_id, cfg, pos)
-            self._routing_port_meta[id(port)] = {
-                "module_index": int(module_index),
-                "block_index": int(pos),
-                "direction": "in",
-                "block_type": block_type,
-            }
-        for idx, pos in enumerate(out_pos):
-            try:
-                port = node.output(idx)
-            except Exception:
-                continue
-            block_type = self._block_type_for_module(mod_id, cfg, pos)
-            self._routing_port_meta[id(port)] = {
-                "module_index": int(module_index),
-                "block_index": int(pos),
-                "direction": "out",
-                "block_type": block_type,
-            }
-
-    def _on_routing_connection_changed(self, *args):
-        if not args:
-            return
-        connected = args[0]
-        if not isinstance(connected, bool):
-            return
-        if connected:
-            self._on_routing_connection_created(*args[1:])
-        else:
-            self._on_routing_connection_deleted(*args[1:])
-
-    def _on_routing_connection_created(self, *args):
-        if self._routing_is_building:
-            return
-        ports = self._extract_routing_ports(*args)
-        if not ports:
-            return
-        source_meta, dest_meta = self._routing_source_dest_meta(*ports)
-        if not source_meta or not dest_meta:
-            self._routing_disconnect_ports(*ports)
-            return
-        if not self._is_valid_connection(
-            source_meta["module_index"],
-            source_meta["block_index"],
-            dest_meta["module_index"],
-            dest_meta["block_index"],
-        ):
-            self._routing_disconnect_ports(*ports)
-            return
-        if self._connection_exists(
-            source_meta["module_index"],
-            source_meta["block_index"],
-            dest_meta["module_index"],
-            dest_meta["block_index"],
-        ):
-            return
-        self.connections.append(
-            {
-                "source": f"{int(source_meta['module_index'])}.{int(source_meta['block_index'])}",
-                "destination": f"{int(dest_meta['module_index'])}.{int(dest_meta['block_index'])}",
-                "strength": 100,
-                "source_raw": int(source_meta["module_index"]),
-                "source_block_raw": int(source_meta["block_index"]),
-                "dest_raw": int(dest_meta["module_index"]),
-                "dest_block_raw": int(dest_meta["block_index"]),
-                "strength_raw": 100 * 100,
-            }
-        )
-        self._refresh_current_details()
-
-    def _on_routing_connection_deleted(self, *args):
-        if self._routing_is_building:
-            return
-        ports = self._extract_routing_ports(*args)
-        if not ports:
-            return
-        source_meta, dest_meta = self._routing_source_dest_meta(*ports)
-        if not source_meta or not dest_meta:
-            return
-        self._remove_connection_by_meta(source_meta, dest_meta)
-        self._refresh_current_details()
-
-    def _extract_routing_ports(self, *args):
-        if not args:
-            return None
-        if len(args) == 1 and isinstance(args[0], (list, tuple)):
-            candidates = list(args[0])
-        else:
-            candidates = list(args)
-        candidates = [c for c in candidates if not isinstance(c, bool)]
-        ports = []
-        for cand in candidates:
-            port = self._normalize_routing_port(cand)
-            if port is not None and id(port) in self._routing_port_meta:
-                ports.append(port)
-        if len(ports) >= 2:
-            return ports[0], ports[1]
-        for cand in candidates:
-            ports = self._ports_from_edge(cand)
-            if ports:
-                return ports
-        return None
-
-    def _normalize_routing_port(self, port):
-        if port is None:
-            return None
-        if id(port) in self._routing_port_meta:
-            return port
-        for attr in ("model", "port", "_port"):
-            obj = getattr(port, attr, None)
-            if obj is not None and id(obj) in self._routing_port_meta:
-                return obj
-        return port
-
-    def _ports_from_edge(self, edge):
-        if edge is None:
-            return None
-        candidates = []
-        for attr in (
-            "input_port",
-            "output_port",
-            "in_port",
-            "out_port",
-            "src_port",
-            "dst_port",
-            "source_port",
-            "dest_port",
-        ):
-            val = getattr(edge, attr, None)
-            if callable(val):
-                try:
-                    val = val()
-                except Exception:
-                    val = None
-            if val is not None:
-                val = self._normalize_routing_port(val)
-                if id(val) in self._routing_port_meta:
-                    candidates.append(val)
-        if len(candidates) >= 2:
-            return candidates[0], candidates[1]
-        return None
-
-    def _routing_source_dest_meta(self, port_a, port_b):
-        meta_a = self._routing_port_meta.get(id(port_a))
-        meta_b = self._routing_port_meta.get(id(port_b))
-        if not meta_a or not meta_b:
-            return None, None
-        if meta_a["direction"] == "out" and meta_b["direction"] == "in":
-            return meta_a, meta_b
-        if meta_b["direction"] == "out" and meta_a["direction"] == "in":
-            return meta_b, meta_a
-        return None, None
-
-    def _routing_disconnect_ports(self, port_a, port_b):
-        graph = self.routing_graph
-        if not graph:
-            return
-        for method in ("disconnect_ports", "disconnect_port", "disconnect"):
-            if hasattr(graph, method):
-                try:
-                    getattr(graph, method)(port_a, port_b)
-                    return
-                except TypeError:
-                    try:
-                        getattr(graph, method)(port_a)
-                        return
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-        for method in ("disconnect_from", "disconnect"):
-            if hasattr(port_a, method):
-                try:
-                    getattr(port_a, method)(port_b)
-                    return
-                except Exception:
-                    pass
-        for method in ("disconnect_from", "disconnect"):
-            if hasattr(port_b, method):
-                try:
-                    getattr(port_b, method)(port_a)
-                    return
-                except Exception:
-                    pass
+        if self.routing_editor:
+            self.routing_editor.classic_changed()
 
     def _connection_exists(self, source_mod, source_block, dest_mod, dest_block):
         source_key = f"{int(source_mod)}.{int(source_block)}"
@@ -3551,14 +3343,6 @@ class PatchBuilderEditor(QMainWindow):
             if conn.get("source") == source_key and conn.get("destination") == dest_key:
                 return True
         return False
-
-    def _remove_connection_by_meta(self, source_meta, dest_meta):
-        source_key = f"{int(source_meta['module_index'])}.{int(source_meta['block_index'])}"
-        dest_key = f"{int(dest_meta['module_index'])}.{int(dest_meta['block_index'])}"
-        for idx, conn in enumerate(list(self.connections)):
-            if conn.get("source") == source_key and conn.get("destination") == dest_key:
-                self.connections.pop(idx)
-                break
 
     def _find_backend_patch_by_title(self, title):
         if not title:
@@ -3710,13 +3494,10 @@ class ZOIALibrarianEditor(QMainWindow):
         self.widget.show()
 
     def edit_patch(self):
-        """Launch the patch editor with an existing patch for modifications.
-        
-        patch_dict: A parsed patch dict (from PatchBinary.parse_data or similar)
-                   containing modules, connections, pages, etc.
-        """
-
+        """Open the selected Local Storage version on the Block diagram."""
         patch_dict = self.local.get_viz()
+        if patch_dict is None:
+            return
         patch_id = self.local.get_local_selected()
         self.widget = PatchBuilderEditor(
             msg=self.msg,
@@ -3726,6 +3507,8 @@ class ZOIALibrarianEditor(QMainWindow):
             patch_id=patch_id,
             on_close=self._refresh_local_patches,
         )
+        routing = self.widget.routing_editor
+        routing.tabs.setCurrentWidget(routing.simple)
         self.widget.show()
 
     def _refresh_local_patches(self):

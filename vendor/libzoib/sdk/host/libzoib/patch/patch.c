@@ -9,6 +9,7 @@ _Static_assert(sizeof(struct zoib_port) == 3, "port triple");
 _Static_assert(ZOIB_INSERT == ZPM_INSERT && ZOIB_DELETE == ZPM_DELETE && ZOIB_MOVE == ZPM_MOVE &&
                ZOIB_CONFIGURE == ZPM_CONFIGURE && ZOIB_CONNECT == ZPM_CONNECT &&
                ZOIB_DISCONNECT == ZPM_DISCONNECT, "wire operation codes");
+_Static_assert(ZOIB_OPTIONS == ZPM_OPTIONS, "option bytes");
 struct zoib_patch {
     zoib_session *session;
     uint8_t block[ZTRANSFER_CHUNK];
@@ -127,6 +128,81 @@ zoib_result zoib_patch_set_at(zoib_patch *patch, const struct zoib_address *a, u
     return revision ? param(patch, a, &value, &expected, revision, &ignored) : ZOIB_EINVAL;
 }
 
+static zoib_result decode_meter(const uint8_t *tail, int selected, uint16_t *tenths, uint8_t *source)
+{
+    unsigned meter = get16(tail);
+    /* Same budget and truncation as 5.41 at 0x388b8..0x388e0. The grid
+     * peak lags an insertion and stops updating on the jack screen. */
+    float block = (float)get32(tail + 2) * 1000.0f / 471859.1875f;
+    if (block > UINT16_MAX) {
+        return ZOIB_EBADMSG;
+    }
+    int latest = selected || (unsigned)block > meter;
+    *source = latest ? ZOIB_DSP_BLOCK : ZOIB_DSP_METER;
+    *tenths = latest ? (uint16_t)block : meter;
+    return ZOIB_OK;
+}
+
+zoib_result zoib_patch_meter(zoib_patch *patch, struct zoib_meter *out)
+{
+    if (!patch || !out) {
+        return ZOIB_EINVAL;
+    }
+    /* The monitor caches the last request. A new short-lived session
+     * can reuse the same sequence number every 255 milliseconds. */
+    uint64_t now;
+    zoib_result rc = session_now_ms(patch->session, &now);
+    if (rc != ZOIB_OK) {
+        return rc;
+    }
+    uint8_t tag[2];
+    put16(tag, (unsigned)(now / 255));
+    struct reply r;
+    rc = exchange(patch->session, METER, tag, sizeof tag, &r);
+    if (rc != ZOIB_OK) {
+        return rc;
+    }
+    if (r.size != 11 || r.data[4] > 1) {
+        return ZOIB_EBADMSG;
+    }
+    struct zoib_meter m = { .slot = get32(r.data) };
+    rc = decode_meter(r.data + 5, r.data[4], &m.dsp_tenths, &m.dsp_source);
+    if (rc == ZOIB_OK) {
+        *out = m;
+    }
+    return rc;
+}
+
+zoib_result zoib_patch_checked_set(zoib_patch *patch, const struct zoib_address *a,
+    uint16_t value, uint16_t expected, uint32_t slot, uint32_t revision, uint32_t values,
+    uint32_t *new_values)
+{
+    if (!patch || !a || !new_values || !revision || !valid(a, value) || !valid(a, expected)) {
+        return ZOIB_EINVAL;
+    }
+    uint8_t args[22];
+    put32(args, slot);
+    put32(args + 4, revision);
+    put32(args + 8, values);
+    put16(args + 12, expected);
+    put16(args + 14, value);
+    memcpy(args + 16, &a->first, 3);
+    if (a->cable) {
+        memcpy(args + 19, &a->second, 3);
+    }
+    unsigned n = a->cable ? 6 : 3;
+    struct reply r;
+    zoib_result rc = exchange(patch->session, CHECKED_SET, args, 16 + n, &r);
+    if (rc != ZOIB_OK) {
+        return rc;
+    }
+    if (r.size != n + 6 || memcmp(r.data, args + 16, n) || get16(r.data + n) != value) {
+        return ZOIB_EBADMSG;
+    }
+    *new_values = get32(r.data + n + 2);
+    return ZOIB_OK;
+}
+
 zoib_result zoib_patch_observe(zoib_patch *patch, struct zoib_observation *out)
 {
     if (!patch || !out) {
@@ -151,17 +227,10 @@ zoib_result zoib_patch_observe(zoib_patch *patch, struct zoib_observation *out)
             return ZOIB_EBADMSG;
         }
     }
-    const uint8_t *tail = p + r.size - 6;
-    unsigned meter = get16(tail);
-    /* Same budget and truncation as 5.41 at 0x388b8..0x388e0. The grid
-     * peak lags an insertion and stops updating on the jack screen. */
-    float block = (float)get32(tail + 2) * 1000.0f / 471859.1875f;
-    if (block > UINT16_MAX) {
-        return ZOIB_EBADMSG;
+    rc = decode_meter(p + r.size - 6, obs.selected, &obs.dsp_tenths, &obs.dsp_source);
+    if (rc != ZOIB_OK) {
+        return rc;
     }
-    int latest = obs.selected || (unsigned)block > meter;
-    obs.dsp_source = latest ? ZOIB_DSP_BLOCK : ZOIB_DSP_METER;
-    obs.dsp_tenths = latest ? (uint16_t)block : meter;
     *out = obs;
     return ZOIB_OK;
 }
@@ -394,7 +463,8 @@ zoib_result zoib_patch_revision(zoib_patch *patch, uint32_t *out)
 }
 
 _Static_assert(ZOIB_PATCH_COLOR == ZPM_FEATURE_COLOR && ZOIB_PATCH_STRENGTH == ZPM_FEATURE_STRENGTH &&
-               ZOIB_PATCH_CV == ZPM_FEATURE_CV, "patch features");
+               ZOIB_PATCH_CV == ZPM_FEATURE_CV && ZOIB_PATCH_METER == ZPM_FEATURE_METER &&
+               ZOIB_PATCH_CHECKED_SET == ZPM_FEATURE_CHECKED_SET, "patch features");
 
 zoib_result zoib_patch_features(zoib_patch *patch, uint32_t *out)
 {

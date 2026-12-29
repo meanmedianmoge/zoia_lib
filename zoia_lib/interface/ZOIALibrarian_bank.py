@@ -2,6 +2,7 @@ import json
 import os
 
 from zoia_lib.backend.utilities import path_basename
+from zoia_lib.interface.zoib_export import confirm_sd_export
 
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import (
@@ -319,17 +320,18 @@ class ZOIALibrarianBank(QMainWindow):
             self.msg.exec_()
             self.sd.sd_path(False, self.ui.table_sd_left.width() * 2)
         else:
-            fails = []
             # Ask for a name
             name, ok = QInputDialog.getText(
                 window, "Export Folder", "Please enter a name for the Folder:"
             )
-            if ok and name not in os.listdir(sd.get_sd_root()):
-                # Export the bank.
-                self.ui.statusbar.showMessage("Exporting patches.", timeout=5000)
-                self._get_bank_data()
-                fails = export.export_bank(self.data_banks, sd.get_sd_root(), name)
-            elif ok and name in os.listdir(sd.get_sd_root()):
+            if not ok:
+                return
+            self._get_bank_data()
+            patches = [entry["id"] for entry in self.data_banks]
+            if not confirm_sd_export(window, export, patches, sd.get_sd_root()):
+                return
+            overwrite = name in os.listdir(sd.get_sd_root())
+            if overwrite:
                 # Already have that directory on the SD, need to check if they
                 # want to overwrite it.
                 self.msg.setWindowTitle("Folder Exists")
@@ -339,16 +341,10 @@ class ZOIALibrarianBank(QMainWindow):
                 self.msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
                 value = self.msg.exec_()
                 self.msg.setInformativeText("")
-                if value == QMessageBox.Yes:
-                    self.ui.statusbar.showMessage("Exporting patches.", timeout=5000)
-                    self._get_bank_data()
-                    fails = export.export_bank(
-                        self.data_banks, sd.get_sd_root(), name, True
-                    )
-                else:
+                if value != QMessageBox.Yes:
                     return
-            else:
-                return
+            self.ui.statusbar.showMessage("Exporting patches.", timeout=5000)
+            fails = export.export_bank(self.data_banks, sd.get_sd_root(), name, overwrite)
 
             if len(fails) == 0:
                 # No failed exports, let the user know.

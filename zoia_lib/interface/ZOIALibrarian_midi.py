@@ -4,6 +4,7 @@ from threading import Event
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -22,9 +23,11 @@ from shiboken6 import isValid
 
 from zoia_lib.backend import zoib_packages
 from zoia_lib.backend.midi import BYPASS_CC, CONTINUE, START, STOP, IncomingClock, MidiConnection
-from zoia_lib.backend.patch_binary import PatchBinary
-from zoia_lib.backend.zoib import PatchSendError, read_active_slot, read_device_info, read_editor_patch, send_patch
-from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION
+from zoia_lib.backend.patch_binary import PatchBinary, custom_function_ids
+from zoia_lib.backend.zoib import (
+    DeviceBusy, PatchSendError, ZoibMeter, read_active_status, read_device_info, read_editor_patch, send_patch,
+)
+from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION, module_conflicts
 from zoia_lib.interface.ZOIALibrarian_guide import LiveEditorGuide
 from zoia_lib.interface.ZOIALibrarian_packages import ExtrasDialog
 
@@ -34,6 +37,7 @@ class PatchUpload:
     name: str
     image: bytes
     backup_directory: Path
+    expected_catalog: dict | None = None
 
 
 class PatchTransferWorker(QThread):
@@ -44,6 +48,8 @@ class PatchTransferWorker(QThread):
         super().__init__(parent)
         self.connection = connection
         self.upload = upload
+        self.live_request = None
+        self.live_result = None
         self.slot_check = slot_check
         self.setup_check = setup_check
         self.install = install
@@ -55,11 +61,17 @@ class PatchTransferWorker(QThread):
         self.patch = None
         self.backup = None
         self.slot = None
+        self.observation = None
+        self.device_busy = False
+        self.fast_meter = False
         self.sent = False
         self.error = None
 
     def run(self):
         try:
+            if self.live_request is not None:
+                self.live_result = self.live_request(self.connection, self.cancelled)
+                return
             if self.install:
                 self.install_result = zoib_packages.install_packages(
                     self.connection, self.cancelled, self.install, self.progress.emit
@@ -70,17 +82,23 @@ class PatchTransferWorker(QThread):
                 if self.cancelled.is_set() or self.device_info.missing:
                     return
             if self.slot_check or self.setup_check:
-                self.slot = read_active_slot(self.connection, self.cancelled)
+                self.observation = read_active_status(self.connection, self.cancelled,
+                                                      probe=self.setup_check, fast=self.fast_meter)
+                self.slot = self.observation.slot
             elif self.upload is None:
                 self.patch = read_editor_patch(self.connection, self.cancelled)
             else:
                 backup = send_patch(
                     self.connection, self.cancelled, self.upload.image,
                     self.upload.backup_directory, self._confirm_backup,
+                    expected_catalog=self.upload.expected_catalog,
                 )
                 if backup is not None:
                     self.backup = backup
                     self.sent = True
+        except DeviceBusy as error:
+            self.device_busy = True
+            self.error = str(error)
         except PatchSendError as error:
             self.backup = error.backup
             self.error = str(error)
@@ -108,13 +126,16 @@ class PatchTransferWorker(QThread):
 class LiveEditorTab(QWidget):
     """Own the MIDI connection shared by the library and patch editors."""
 
-    patch_read = Signal(dict)
+    # QVariantMap sorts nested block names, corrupting file-order knob mappings.
+    patch_read = Signal(object)
+    disconnected = Signal()
     guide_finished = Signal()
 
     def __init__(self, parent, *, package_backups=None):
         super().__init__(parent)
         self.package_backups = package_backups or Path.home() / "ZoiB Backups"
         self.connection = MidiConnection()
+        self.connection_id = 0
         self.incoming_clock = IncomingClock()
         self.transfer = None
         self.pending_upload = None
@@ -125,6 +146,8 @@ class LiveEditorTab(QWidget):
         self.device_info = None
         self.awaiting_reboot = False
         self.recheck_on_reply = False
+        # Incoming MIDI drains locally. Only the slot timer polls the pedal.
+        self.fast_meter = None
         self.timer = QTimer(self, interval=25)
         self.timer.timeout.connect(self._poll)
         self.slot_timer = QTimer(self, interval=2500)
@@ -148,7 +171,22 @@ class LiveEditorTab(QWidget):
         ports.addRow("Connection", self.connection_status)
         self.active_slot = QLabel("—")
         self.active_slot.setTextFormat(Qt.PlainText)
-        ports.addRow("Active slot", self.active_slot)
+        self.dsp = QLabel("DSP —")
+        self.dsp.setToolTip("Last reading from ZOIA. Short spikes between checks can be missed.")
+        readings = QHBoxLayout()
+        readings.addWidget(self.active_slot)
+        readings.addSpacing(12)
+        readings.addWidget(self.dsp)
+        readings.addStretch()
+        ports.addRow("Last slot", readings)
+        self.read_status = QPushButton("Read Slot and DSP", clicked=self.refresh_active_slot)
+        self.auto_refresh = QCheckBox()
+        self._set_meter_mode(None)
+        refresh_controls = QHBoxLayout()
+        refresh_controls.addWidget(self.read_status)
+        refresh_controls.addWidget(self.auto_refresh)
+        refresh_controls.addStretch()
+        ports.addRow("", refresh_controls)
         connection_row = QHBoxLayout()
         connection_row.addWidget(connection_group, 1)
         self.setup_group = QGroupBox("ZoiB setup")
@@ -252,6 +290,8 @@ class LiveEditorTab(QWidget):
         layout.addStretch()
         self.diagnostics.hide()
         self.midi_test_button.toggled.connect(self.diagnostics.setVisible)
+        self.midi_test_button.toggled.connect(self._update_slot_timer)
+        self.auto_refresh.toggled.connect(self._update_slot_timer)
         self.set_patch(None)
         self._update_controls()
 
@@ -267,9 +307,25 @@ class LiveEditorTab(QWidget):
         super().showEvent(event)
         if not self.ports_loaded:
             self.refresh_ports()
-        if self.has_patch_connection:
+        self._update_slot_timer()
+
+    def _set_meter_mode(self, fast):
+        # Preserve the user's choice across a successful Check Again.
+        if fast is None or fast != self.fast_meter:
+            self.auto_refresh.setChecked(bool(fast))
+        self.fast_meter = fast
+        self.auto_refresh.setText("Quick refresh (2.5 s)" if fast else "Auto-refresh (2.5 s)")
+        self.auto_refresh.setToolTip(
+            "Reads slot and DSP directly without scanning the patch." if fast else
+            "Each refresh scans the active patch over MIDI. Leave off if you hear clicks while playing."
+        )
+
+    def _update_slot_timer(self):
+        if (self.auto_refresh.isChecked() and self.isVisible() and self.has_patch_connection
+                and not self.midi_test_button.isChecked()):
             self.slot_timer.start()
-            self.refresh_active_slot()
+        else:
+            self.slot_timer.stop()
 
     def hideEvent(self, event):
         self.slot_timer.stop()
@@ -371,8 +427,7 @@ class LiveEditorTab(QWidget):
         self.timer.start()
         self._update_controls()
         if self.has_patch_connection:
-            if self.isVisible():
-                self.slot_timer.start()
+            self._update_slot_timer()
             self.check_device()
         else:
             self.status.setText("MIDI Test is available. Connect both ports to check ZoiB.")
@@ -382,6 +437,8 @@ class LiveEditorTab(QWidget):
             return
         self.timer.stop()
         self.slot_timer.stop()
+        self._set_meter_mode(None)
+        self.connection_id += 1
         if self.transfer is not None:
             worker = self._cancel_transfer()
             if worker.approved:
@@ -395,11 +452,13 @@ class LiveEditorTab(QWidget):
         self.incoming_clock = IncomingClock()
         self.received_tempo.setText("Incoming clock: —")
         self.active_slot.setText("—")
+        self.dsp.setText("DSP —")
         self.active_slot.setToolTip("")
         self.awaiting_reboot = False
         self._clear_device_info()
         self._set_transfer_status(message)
         self.transfer_origin = None
+        self.disconnected.emit()
         self._update_controls()
 
     def _cancel_transfer(self):
@@ -420,6 +479,9 @@ class LiveEditorTab(QWidget):
         self.connection_status.setText(connection_status)
         self.setup_group.setVisible(self.has_patch_connection)
         self.recheck.setEnabled(can_transfer)
+        can_observe = self.has_patch_connection and not (self.device_info and self.device_info.missing)
+        self.read_status.setEnabled(can_observe and self.transfer is None)
+        self.auto_refresh.setEnabled(can_observe)
         reason = zoib_packages.unavailable_reason(self.device_info)
         self.install_button.setEnabled(can_transfer and not clock_running and not reason)
         self.install_button.setToolTip("Stop MIDI clock first." if clock_running else reason)
@@ -451,6 +513,7 @@ class LiveEditorTab(QWidget):
             return
         self._clear_device_info()
         self.active_slot.setText("—")
+        self.dsp.setText("DSP —")
         self.active_slot.setToolTip("")
         self.setup_status.setText("Checking firmware and packages…")
         self._start_transfer(setup_check=True)
@@ -560,8 +623,7 @@ class LiveEditorTab(QWidget):
 
     def refresh_active_slot(self):
         if (self.transfer is not None or not self.has_patch_connection
-                or (self.device_info is not None and self.device_info.missing)
-                or self.midi_test_button.isChecked()):
+                or (self.device_info is not None and self.device_info.missing)):
             return
         self._start_transfer(slot_check=True)
 
@@ -595,13 +657,21 @@ class LiveEditorTab(QWidget):
         upload, self.pending_upload = self.pending_upload, None
         self._start_transfer("Backing up the active patch from ZOIA…", upload, origin=origin)
 
+    def edit_live(self, request, origin):
+        if not self.has_patch_connection or not self._ready_for_patch_transfer():
+            return False
+        self._start_transfer("Checking ZOIA…", live_request=request, origin=origin)
+        return True
+
     def _start_transfer(self, message=None, upload=None, *, slot_check=False, setup_check=False, origin=None,
-                        install=None):
+                        install=None, live_request=None):
         # The worker owns the input until it finishes or disconnect joins it.
         self.timer.stop()
         self.transfer = PatchTransferWorker(
             self.connection, self, upload, slot_check=slot_check, setup_check=setup_check, install=install
         )
+        self.transfer.live_request = live_request
+        self.transfer.fast_meter = bool(slot_check and self.fast_meter)
         self.transfer.progress.connect(self._set_transfer_status)
         self.transfer.backup_ready.connect(self._confirm_upload)
         self.transfer.finished.connect(self._finish_transfer)
@@ -629,10 +699,14 @@ class LiveEditorTab(QWidget):
         prompt.setIcon(QMessageBox.Warning)
         prompt.setTextFormat(Qt.PlainText)
         prompt.setText(f"Replace the live patch in slot {slot:03d} with “{worker.upload.name}”?")
-        prompt.setInformativeText(
+        conflicts = module_conflicts(
+            custom_function_ids(worker.upload.image), worker.upload.expected_catalog or {}
+        )
+        details = (
             f"Backup: {backup}\n\nThis replaces unsaved edits on ZOIA and resets Undo and DSP state. "
             "Use Save on the pedal to keep the sent patch. Stay on the patch grid until the send completes."
         )
+        prompt.setInformativeText(f"{conflicts}\n\n{details}" if conflicts else details)
         replace = prompt.addButton("Replace Live Patch", QMessageBox.AcceptRole)
         cancel = prompt.addButton(QMessageBox.Cancel)
         prompt.setDefaultButton(cancel)
@@ -661,11 +735,17 @@ class LiveEditorTab(QWidget):
             self.timer.start()
             self._update_controls(clock_running=self.connection.clock_running)
             self._show_transfer_result(worker)
+            origin = self.transfer_origin
+            if origin is not None and isValid(origin) and hasattr(origin, "editor_transfer_finished"):
+                origin.editor_transfer_finished(worker)
         finally:
             self.transfer_origin = None
             worker.deleteLater()
 
     def _show_transfer_result(self, worker):
+        if worker.live_request is not None:
+            self._set_transfer_status(worker.error or "Live edit ready. Use Save on ZOIA to keep changes.")
+            return
         if worker.install:
             if worker.install.extras is None:
                 self.awaiting_reboot = not worker.error and bool(worker.install.device.different)
@@ -681,8 +761,15 @@ class LiveEditorTab(QWidget):
                 # The pedal may have rebooted or been replaced on the same ports.
                 self.check_device()
                 return
-            self.recheck_on_reply = worker.slot is None
+            # A busy reply while changing slots doesn't warrant another inventory.
+            if not worker.device_busy:
+                self.recheck_on_reply = worker.slot is None
             self.active_slot.setText("Unavailable" if worker.slot is None else f"{worker.slot:03d}")
+            obs = worker.observation
+            if worker.setup_check:
+                self._set_meter_mode(isinstance(obs, ZoibMeter) if obs is not None else None)
+            source = {1: "grid meter", 2: "last block"}.get(obs.dsp_source) if obs else None
+            self.dsp.setText(f"DSP {obs.dsp_tenths / 10:.1f}% ({source})" if source else "DSP —")
             self._show_setup_status(worker.error)
             self.active_slot.setToolTip(self.setup_status.text() if worker.slot is None else "")
             return
@@ -692,6 +779,7 @@ class LiveEditorTab(QWidget):
                 self._set_transfer_status(f"Could not send to ZOIA. {worker.error}{backup}")
             elif worker.sent:
                 self.active_slot.setText(f"{worker.slot:03d}")
+                self.dsp.setText("DSP —")
                 self.active_slot.setToolTip("")
                 self._set_transfer_status(
                     f"Sent {worker.upload.name} to live slot {worker.slot:03d}. "
@@ -710,6 +798,7 @@ class LiveEditorTab(QWidget):
         elif "zoib_catalog" in worker.patch:
             message += f" Loaded custom modules: {len(worker.patch['zoib_catalog'])}."
         self._set_transfer_status(message)
+        worker.patch["zoib_connection_id"] = self.connection_id
         self.patch_read.emit(worker.patch)
 
     def _send_starred(self):

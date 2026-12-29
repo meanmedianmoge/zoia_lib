@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - name: Identify the Flatpak sources
         run: |
-          git ls-files -z -- requirements.txt tools/build_libzoib.py tools/flatpak tools/nodegraph \
+          git ls-files -z -- requirements.txt tools/build_libzoib.py tools/flatpak \
             vendor/libzoib zoia_lib/backend zoia_lib/interface zoia_lib/common zoia_lib/__init__.py \
             documentation/resources ':!tools/flatpak/README.md' ':!vendor/libzoib/README.md' \
             | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/inputs.sha256"
@@ -38,7 +38,7 @@ jobs:
           flatpak-builder --user --install-deps-from=flathub --repo=build/flatpak-repo --install --force-clean build/flatpak "$MANIFEST"
           flatpak info --user "$APP_ID"
           BUILD
-      - name: Check installed NodeGraphQt, MIDI, ZoiB library, license and Live Editor
+      - name: Check installed Qt, MIDI, ZoiB library, license and Live Editor
         run: |
           flatpak info --user --show-permissions "$APP_ID" | grep -w pulseaudio
           files=$(flatpak info --user --show-location "$APP_ID")/files
@@ -50,14 +50,14 @@ jobs:
           from pathlib import Path
           os.chdir("/app")
           Path.home().joinpath(".local/share").mkdir(exist_ok=True, parents=True)
-          import distutils.version, NodeGraphQt, PySide6, rtmidi2
-          from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
+          import PySide6, rtmidi2
+          from zoia_lib.interface.routing_simple import SimpleRouting
           from PySide6.QtWidgets import QApplication
           from zoia_lib.backend import zoib, zoib_release, zoib_layouts
           from zoia_lib.interface.ZOIALibrarian_midi import LiveEditorTab
-          print("Python",sys.version,"Qt",PySide6.__version__,"NodeGraphQt",NodeGraphQt.__file__)
+          print("Python",sys.version,"Qt",PySide6.__version__)
           print("MIDI", rtmidi2.__file__)
-          assert NodeGraphQt.__file__.startswith("/app/venv/") and rtmidi2.__file__.startswith("/app/venv/")
+          assert rtmidi2.__file__.startswith("/app/venv/")
           sdk=zoib.load_sdk()
           assert Path(sdk._name).resolve()==Path("/app/zoia_lib/backend/lib/libzoib.so")
           assert sdk.zoib_abi_version()==zoib.ABI_VERSION==5

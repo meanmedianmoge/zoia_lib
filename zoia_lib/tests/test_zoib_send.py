@@ -73,6 +73,53 @@ class TestSendToZoia(unittest.TestCase):
             self.send(Mock(return_value=True))
         self.sdk.zoib_patch_put.assert_not_called()
 
+    def custom_image(self):
+        image = bytearray(self.outgoing)
+        struct.pack_into("<I", image, 28, 250)
+        image[63] = 15
+        return bytes(image)
+
+    def test_live_send_rechecks_module_identity_after_confirmation(self):
+        expected = {15: {"name": "Slope Filter", "options": [("mode", ["low", "high"])]}}
+        for active in ({}, {15: {"name": "Other", "options": []}},
+                       {15: {"name": "Slope Filter", "options": []}}):
+            with self.subTest(active=active), patch.object(zoib, "_custom_catalog") as catalog:
+                def confirm(backup, slot):
+                    catalog.return_value = active
+                    return True
+
+                with self.assertRaisesRegex(RuntimeError, "#15"):
+                    zoib.send_patch(object(), Event(), self.custom_image(), self.directory,
+                                    confirm, expected_catalog=expected)
+                self.sdk.zoib_patch_put.assert_not_called()
+        with patch.object(zoib, "_custom_catalog", return_value=expected):
+            zoib.send_patch(object(), Event(), self.custom_image(), self.directory,
+                            Mock(return_value=True), expected_catalog=expected)
+        self.sdk.zoib_patch_put.assert_called_once()
+
+    def test_local_patch_conflicting_standard_id_is_not_sent(self):
+        self.outgoing = self.custom_image()
+        with patch.object(zoib, "_custom_catalog", return_value={15: {"name": "Other", "options": []}}):
+            with self.assertRaisesRegex(RuntimeError, "Slope Filter"):
+                self.send(Mock(return_value=True))
+        self.sdk.zoib_patch_put.assert_not_called()
+
+    def test_slope_survives_card_removal_until_the_device_catalog_changes(self):
+        self.outgoing = self.custom_image()
+        active = {15: {"name": "Slope Filter", "options": []}}
+        with patch.object(zoib, "_custom_catalog", side_effect=[active, active, {}]), \
+             patch.object(zoib.zoib_release, "check_module_files") as card_check:
+            self.send(Mock(return_value=True))
+            # After switching patches and returning, Slope is still in RAM.
+            zoib._patch_state.return_value = (0, 321, 654)
+            self.send(Mock(return_value=True))
+            # A subsequent boot without Slope removes it from the catalog.
+            with self.assertRaisesRegex(RuntimeError, "Slope Filter .*not active"):
+                self.send(Mock(return_value=True))
+            card_check.assert_not_called()
+        self.assertEqual(self.sdk.zoib_patch_put.call_count, 2)
+        self.sdk.zoib_sd_create.assert_not_called()
+
     def test_backup_error_prevents_confirmation_and_send(self):
         self.directory.write_text("Not a directory")
         confirm = Mock(return_value=True)

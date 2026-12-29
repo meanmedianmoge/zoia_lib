@@ -127,7 +127,6 @@ class ZOIALibrarianUtil:
             self.ui.page_label.setFont(new_font)
             self.ui.back_btn.setFont(new_font)
             self.ui.new_patch_btn.setFont(new_font)
-            self.ui.edit_patch.setFont(new_font)
             self.ui.btn_next_page.setFont(new_font)
             self.ui.btn_prev_page.setFont(new_font)
 

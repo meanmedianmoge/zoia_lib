@@ -42,8 +42,7 @@ can read and write it, and that Flatpak audio access is enabled for the app.
 
 [python-dependencies.yml](python-dependencies.yml) lists the wheel URLs and
 SHA-256 checksums for the direct and transitive dependencies in
-[requirements.txt](../../requirements.txt). The NodeGraphQt wheel comes from
-[tools/nodegraph](../nodegraph). Update the wheel list when changing requirements
+[requirements.txt](../../requirements.txt). Update the wheel list when changing requirements
 or the SDK’s Python version. The current native RtMidi wheel requires CPython
 3.13 on Linux x86-64. The build installs from these local files with PyPI
 access disabled.

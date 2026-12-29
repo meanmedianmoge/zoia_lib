@@ -50,7 +50,8 @@ def firmware_page():
     <p><b>What you’ll need</b> &nbsp; A FAT32 SD card, a card reader and a MIDI interface
     with both input and output.</p>
     {computer_check()}
-    <p>Choose <b>Download and prepare</b> and pick a folder on your computer.
+    <p>Choose <b>Download and prepare</b> or <b>Open ZIP…</b> if you already have
+    <b>{release.ARCHIVE}.zip</b>. Pick a folder on your computer.
     Librarian verifies the ZIP. The <b>sdcard</b> folder contains the firmware,
     bootloader and six required Live Editor packages. <b>Show Extras</b> opens the
     separate <b>optional</b> folder. The original ZIP stays alongside both folders.
@@ -63,6 +64,10 @@ def firmware_page():
 
 SD_CARD = f"""
 <h2>Install from a FAT32 SD card</h2>
+<p><b>Updating from 2.5.0?</b> Only <b>patch.zpk</b> and <b>patchmid.zpk</b>
+changed on the device. Use <b>Install Required…</b> or save your edits, power off
+and replace those two files in <b>/ZOIB/</b> on the card. Reboot and click
+<b>Check Again</b>. Leave the firmware and bootloader in place.</p>
 <p><b>Already running the matching ZoiB firmware?</b> Keep the firmware image off the card.
 Try <b>Install Required…</b> over MIDI in step 3. For a manual update, follow the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>,
 check the <a href="{DOCS}/packages/patchmid.md">patch services</a> in step 2 below and reboot.</p>
@@ -99,9 +104,15 @@ and its output under <b>Output to ZOIA</b>. Click <b>Connect</b>.
 If a port is missing, close other MIDI apps, disconnect and click <b>Refresh Ports</b>.</p>
 <p><b>Check ZoiB setup.</b> Leave ZOIA on the patch grid. Librarian checks the firmware
 build and active packages when both ports connect. A match is based on the build ID and
-package checksums. A different build may still work. <b>Active slot</b> shows a number
-when the patch service responds.</p>
-<p><b>Missing or different packages?</b> Click <b>Install Required…</b>.
+package checksums. A different build may still work.</p>
+<p><b>Read Slot and DSP</b> checks the pedal once. With compatible PatchMid,
+<b>Quick refresh</b> reads the counters directly every 2.5 seconds while this tab
+is visible and MIDI Test is closed. Older versions scan the patch for each reading,
+so <b>Auto-refresh</b> starts off. Turn off polling if you hear clicks.
+The DSP reading comes from the grid meter or the latest audio block and can
+miss brief spikes. Librarian checks the current slot again before sending.</p>
+<p><b>Missing or different packages?</b> Click <b>Install Required…</b>
+to restore the release packages.
 <b>Install on SD</b> uses the verified release to repair the six required packages.
 Librarian loads SdMidi if needed, backs up changed files on your computer and checks each write.
 Keep the card inserted from boot, stay on the patch grid and leave power and MIDI connected.</p>
@@ -111,7 +122,10 @@ after verification and click <b>Check Again</b>.</p>
 <p><b>Want more modules?</b> Choose <b>Install Extras…</b>. Check only the modules
 you want. You can try inactive packages until reboot or save them to the card.
 For Sync LFO, add Transport to drive it. NAM and IR Room require a ZOIA pedal
-and separate model or impulse response files. After loading modules, reopen the active patch
+and separate .ZNA or .ZIR files. Before updating IR Room, run
+<code>zoib ir compile hall.wav HALL.ZIR</code> for each response and copy
+the results to /ZOIB/ using the original filename stems.
+After loading modules, reopen the active patch
 to refresh <b>Custom Modules</b>.</p>
 <p>If there’s no reply, check both cables and SysEx support. For missing Monitor,
 a different bootloader or unavailable SD access, follow step 2.</p>
@@ -126,8 +140,21 @@ FIRST_EDIT = f"""
 Click <b>Open in Editor</b> in Live Editor. The new window holds a snapshot,
 including unsaved changes. <b>Export Patch</b> saves a local copy.</p>
 <p><b>Edit.</b> Select a module in <b>Patch Modules</b> and change a parameter.
-To try a ZoiB module, double-click it under <b>Custom Modules</b>.
+To try a ZoiB module, look in <b>Available Modules</b> and double-click it under <b>Custom Modules</b>.
 Edits stay on your computer until you send them.</p>
+<p><b>Patch Editor.</b> Start in <b>Classic</b>. Select a module to edit its
+<b>Parameters</b>, <b>Connections</b> or <b>Options</b>. These sections share a single scrolling pane. Open <b>Block</b> to trace audio and modulation. Switch to <b>Rack</b>
+or <b>Pads</b> to patch visually. Pads shows a grid for each page.
+Right-click a Rack title or occupied pad to copy a module. Right-click empty space to paste it. Drag a cell in Pads or a title in Rack to move a module between pages.
+Hold the pointer near the top or bottom edge to scroll. Right-click an empty pad to choose the exact starting cell, or empty Rack space to use the first free position on that page. Click <b>Add Module…</b> on any Pads or Rack page to add a module with your saved defaults or choose a supermodule. In live mode, the final empty row creates a new page. In Async mode you can also manage page names and add or remove pages. Open <b>Routing</b> for <b>Matrix</b> and
+<b>Tracker</b>. The <b>Modules</b> menu lets you add a module, edit options
+or remove the selected module from any tab.
+In Async mode, Undo brings back its cables too. With <b>Live edits (ZoiB)</b>
+enabled, module changes go straight to the pedal and clear both undo histories.
+Start on the grid. With the updated ZoiB 2.5.1 PATCH service you can browse
+patch and page lists while editing. Return to the grid to refresh module
+defaults automatically and re-enable export. If you disconnect first,
+use <b>Read From ZOIA</b> to get a complete copy.</p>
 <p><b>Send.</b> Click <b>Send to ZOIA</b>. Librarian backs up the current patch in
 <b>Editor/MIDI Backups</b>. Check the slot and backup path before clicking
 <b>Replace Live Patch</b>. This replaces unsaved edits and resets Undo and DSP state.
@@ -135,6 +162,17 @@ Stay on the grid until the transfer finishes.</p>
 <p><b>Listen and save.</b> Check the result on the device. Use <b>Save</b> on the device
 and confirm the slot to keep the patch. If a send fails, check the device and keep
 the backup before trying again.</p>
+<p><b>Switching patches without the SD card.</b> Once loaded, Slope Filter stays in memory
+across patch changes. Insert the card with <b>zoib/slope.zpk</b> before the next boot.
+As on stock firmware, keep the card inserted when using <b>Sampler</b> so it can access
+its samples. NAM and IR Room also need the card to load their files.</p>
+<p><b>Seeing “unknown fn”?</b> Don’t save the patch. Restore the missing module file in
+<b>zoib/</b>, then reboot with the card inserted or choose <b>Load modules from SD</b>
+in the ZoiB picker. Reload the original patch on ZOIA and read it again in Librarian.</p>
+<p><b>Seeing a different module? Mute monitoring.</b> {escape(release.MODULE_SIGNAL_WARNING)}
+ZOIA can also retain audio-to-CV connections or drop a connection if an output is missing. Keep only the
+intended package for that ID in <b>zoib/</b>, reboot and reload the original patch.
+Check the wiring before turning monitoring back up.</p>
 <p><a href="{DOCS}/packages/README.md">ZoiB module reference</a>
 &nbsp; · &nbsp; <a href="{LIBRARIAN}">Live Editor and MIDI Test manual</a></p>
 """
@@ -177,10 +215,12 @@ class LiveEditorGuide(QDialog):
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         self.download = QPushButton(DOWNLOAD_LABEL, clicked=self._download)
+        self.open_zip = QPushButton("Open ZIP…", clicked=self._open_zip)
         self.back = QPushButton("Back", clicked=lambda: self.steps.setCurrentIndex(self.steps.currentIndex() - 1))
         self.next = QPushButton("Next", clicked=lambda: self.steps.setCurrentIndex(self.steps.currentIndex() + 1))
         close = QPushButton("Go to Live Editor", clicked=self.accept)
         buttons.addWidget(self.download)
+        buttons.addWidget(self.open_zip)
         buttons.addStretch()
         for button in (self.back, self.next, close):
             buttons.addWidget(button)
@@ -205,11 +245,30 @@ class LiveEditorGuide(QDialog):
 
     def _update_buttons(self, index):
         self.download.setVisible(index == 0 or self.reply is not None)
+        self.open_zip.setVisible(index == 0 and self.reply is None)
         for button in (self.reveal, self.reveal_extras, self.reveal_download):
             button.setVisible(index < 2 and self.card_folder is not None and self.reply is None)
         self.back.setVisible(index > 0)
         self.next.setVisible(index < self.steps.count() - 1)
         self.status.setVisible(bool(self.status.text()) and (index < 2 or self.reply is not None))
+
+    def _open_zip(self):
+        filename, _ = QFileDialog.getOpenFileName(
+            self, f"Open {release.ARCHIVE}.zip", "", "ZIP files (*.zip)"
+        )
+        if not filename:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder on your computer for ZoiB")
+        if not folder:
+            return
+        try:
+            with Path(filename).open("rb") as stream:
+                data = stream.read(MAX_DOWNLOAD + 1)
+        except OSError as error:
+            self.status.setText(f"Could not open the ZIP. {error}")
+        else:
+            self._prepare(data, Path(folder))
+        self._update_buttons(self.steps.currentIndex())
 
     def _download(self):
         if self.reply is not None:
@@ -252,17 +311,20 @@ class LiveEditorGuide(QDialog):
         if reply.error() != QNetworkReply.NoError:
             self.status.setText(f"Download failed. {reply.errorString()} Try again or use the release link.")
         else:
-            try:
-                self.card_folder = release.prepare_release(bytes(reply.readAll()), self.destination)
-            except (OSError, ValueError, BadZipFile, KeyError) as error:
-                self.status.setText(f"Could not prepare the SD files. {error}")
-            else:
-                self.status.setText(
-                    f"Verified {release.ARCHIVE}.zip in {self.card_folder.parent}\n"
-                    "Copy the contents of sdcard to your card. Extra modules are in optional."
-                )
-                self.steps.setCurrentIndex(1)
+            self._prepare(bytes(reply.readAll()), self.destination)
         self._update_buttons(self.steps.currentIndex())
+
+    def _prepare(self, data, destination):
+        try:
+            self.card_folder = release.prepare_release(data, destination)
+        except (OSError, ValueError, BadZipFile, KeyError) as error:
+            self.status.setText(f"Could not prepare the SD files. {error}")
+        else:
+            self.status.setText(
+                f"Verified {release.ARCHIVE}.zip in {self.card_folder.parent}\n"
+                "Follow the SD card instructions below or use Install Required over MIDI."
+            )
+            self.steps.setCurrentIndex(1)
 
     @property
     def archive(self):

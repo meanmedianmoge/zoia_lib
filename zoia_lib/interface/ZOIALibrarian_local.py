@@ -8,8 +8,6 @@ from os.path import expanduser
 
 import urllib3.exceptions
 
-from NodeGraphQt import NodeGraph, BaseNode, setup_context_menu
-
 from PySide6 import QtCore
 from PySide6.QtCore import QEvent, QThread, Qt
 from PySide6.QtWidgets import (
@@ -29,8 +27,9 @@ from PySide6.QtWidgets import (
 )
 
 from zoia_lib.backend.patch_update import PatchUpdate
-from zoia_lib.backend.utilities import hide_dotted_files, exit_after, search_patches, path_basename
+from zoia_lib.backend.utilities import hide_dotted_files, search_patches, path_basename
 from zoia_lib.common import errors
+from zoia_lib.interface.zoib_export import confirm_sd_export
 
 update = PatchUpdate()
 
@@ -306,7 +305,7 @@ class ZOIALibrarianLocal(QMainWindow):
         self.ui.text_browser_local.setText("")
         self.ui.statusbar.showMessage("Patch(es) deleted.", timeout=5000)
         if not self.ui.back_btn_local.isEnabled():
-            self.ui.edit_patch.setEnabled(False)
+            self.ui.btn_show_routing.setEnabled(False)
 
         # Special case: after a version delete, if only one version remains
         # in the directory, return to the full list view.
@@ -323,7 +322,7 @@ class ZOIALibrarianLocal(QMainWindow):
                     self.ui.searchbar_local.setText("")
                 else:
                     self.get_version_patches(True)
-                    self.ui.edit_patch.setEnabled(False)
+                    self.ui.btn_show_routing.setEnabled(False)
 
         self.window.tab_switch()
 
@@ -360,10 +359,15 @@ class ZOIALibrarianLocal(QMainWindow):
             export_path = self.sd.get_export_path()
             export_dir = path_basename(self.sd.get_export_path())
 
-            os.makedirs(export_path, exist_ok=True)
-
-            # Get the patch(es) which we're exporting
             idx = self.sender().objectName()
+            history = "_" not in idx and self.has_multiple_versions(idx)
+            patches = [idx]
+            if history:
+                patches = sorted(name for name in os.listdir(os.path.join(self.path, idx))
+                                 if name.endswith(".bin"))
+            if not confirm_sd_export(self.window, self.export, patches, self.sd.get_sd_root()):
+                return
+            os.makedirs(export_path, exist_ok=True)
 
             # Find the first open slot in the export dir
             if len(os.listdir(export_path)) > 0:
@@ -398,10 +402,7 @@ class ZOIALibrarianLocal(QMainWindow):
                 if ok:
                     self.ui.statusbar.showMessage("Exporting patches.", timeout=5000)
                     # Got a slot and the user hit "OK"
-                    if (
-                        "_" not in idx
-                        and not self.has_multiple_versions(idx)
-                    ) or "_" in idx:
+                    if not history:
                         # Not working within a version directory.
                         # Just a single patch
                         try:
@@ -450,7 +451,7 @@ class ZOIALibrarianLocal(QMainWindow):
 
                     else:
                         # An entire version directory was selected.
-                        pch_num = max(0, self._count_patch_versions(idx) - 1)
+                        pch_num = max(0, len(patches) - 1)
                         if slot + pch_num > 63:
                             self.ui.statusbar.showMessage(
                                 "Export failed.", timeout=5000
@@ -475,60 +476,18 @@ class ZOIALibrarianLocal(QMainWindow):
                                     ] == "0{}".format(slot_check):
                                         count += 1
                             if count > 0:
-                                # Remove all of the patches that are in the way.
                                 self.msg.setWindowTitle("Slot Exists")
                                 self.msg.setIcon(QMessageBox.Information)
                                 self.msg.setText(
                                     "Those slots are occupied by {} patches. "
                                     "Would you like to overwrite them?".format(count)
                                 )
-                                self.msg.setStandardButtons(
-                                    QMessageBox.Yes | QMessageBox.No
-                                )
-                                value = self.msg.exec_()
-                                if value == QMessageBox.Yes:
-                                    # Overwrite the other patches.
-                                    for ver in sorted(
-                                        os.listdir(os.path.join(self.path, idx))
-                                    ):
-                                        if ver.endswith(".bin"):
-                                            self.export.export_patch_bin(
-                                                ver, export_path, slot, True
-                                            )
-                                            self.ui.statusbar.showMessage(
-                                                "Export complete.", timeout=5000
-                                            )
-                                            slot += 1
-                                    self.ui.statusbar.showMessage(
-                                        "Export complete.", timeout=5000
-                                    )
-                                    # self.msg.setIcon(QMessageBox.Information)
-                                    # self.msg.setWindowTitle("Export Complete")
-                                    # self.msg.setText(
-                                    #     "The patches have been successfully exported."
-                                    # )
-                                    # self.msg.setStandardButtons(QMessageBox.Ok)
-                                    # self.msg.exec_()
-                                    break
-                            else:
-                                for ver in sorted(
-                                    os.listdir(os.path.join(self.path, idx))
-                                ):
-                                    if ver.endswith(".bin"):
-                                        self.export.export_patch_bin(
-                                            ver, export_path, slot
-                                        )
-                                        slot += 1
-                                self.ui.statusbar.showMessage(
-                                    "Export complete.", timeout=5000
-                                )
-                                # self.msg.setIcon(QMessageBox.Information)
-                                # self.msg.setWindowTitle("Export Complete")
-                                # self.msg.setText(
-                                #     "The patches have been successfully exported."
-                                # )
-                                # self.msg.setStandardButtons(QMessageBox.Ok)
-                                # self.msg.exec_()
+                                self.msg.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+                                if self.msg.exec_() != QMessageBox.Yes:
+                                    return
+                            for offset, ver in enumerate(patches):
+                                self.export.export_patch_bin(ver, export_path, slot + offset, count > 0)
+                            self.ui.statusbar.showMessage("Export complete.", timeout=5000)
                 # Operation was aborted.
                 break
 
@@ -659,7 +618,6 @@ class ZOIALibrarianLocal(QMainWindow):
             self.ui.update_patch_notes.setEnabled(False)
             self.ui.upload_patch.setEnabled(False)
             self.ui.new_patch_btn.setEnabled(True)
-            self.ui.edit_patch.setEnabled(False)
             self.ui.btn_prev_page.setEnabled(False)
             self.ui.btn_next_page.setEnabled(False)
             self.ui.split_version.setEnabled(False)
@@ -1391,146 +1349,6 @@ class ZOIALibrarianLocal(QMainWindow):
 
         # Set the colors of the buttons
         self.set_viz()
-
-    def setup_exp(self):
-        """Prepares the patch expander once a patch has been selected.
-        Currently triggered via a button press.
-        """
-
-        # get current patch viz for processing
-        pch = self.curr_viz
-
-        # create node graph.
-        graph = NodeGraph()
-        graph.set_acyclic(False)
-
-        # set up default menu and commands.
-        setup_context_menu(graph)
-
-        # widget used for the node graph.
-        graph_widget = graph.widget
-        graph_widget.setWindowTitle("Patch Expander - {}".format(pch["name"]))
-        graph_widget.resize(1100, 800)
-        graph_widget.show()
-
-        # registered nodes.
-        nodes_to_reg = [BaseNode]
-        graph.register_nodes(nodes_to_reg)
-
-        nodes = {}
-        for module in pch["modules"]:
-            my_node = graph.create_node(
-                "nodeGraphQt.nodes.BaseNode",
-                name=(module["type"] if module["name"] == "" else module["name"]),
-                color=self._get_color_hex(module["color"]),
-                text_color="000000" if module["color"] != "Blue" else "ffffff",
-            )
-            inp, outp, in_pos, out_pos = [], [], [], []
-            for key, param in module["blocks"].items():
-                if "in" in key or param["isParam"]:
-                    my_node.add_input(key, multi_input=True)
-                    inp.append(key)
-                    in_pos.append(int(param["position"]))
-                elif "out" in key:
-                    my_node.add_output(key)
-                    outp.append(key)
-                    out_pos.append(int(param["position"]))
-            nodes[module["number"]] = my_node, inp, outp, in_pos, out_pos
-
-        # map pos from nodes to connections
-        def node_pos_map(node):
-            inpts = node[1]
-            outps = node[2]
-            in_pos = node[3]
-            out_pos = node[4]
-            node_pos_start = [x for x in range(0, len(inpts))]
-            node_pos_end = [x for x in range(0, len(outps))]
-            data_input = dict(zip(in_pos, node_pos_start))
-            data_output = dict(zip(out_pos, node_pos_end))
-
-            return {**data_input, **data_output}
-
-        data = []
-        for key, node in nodes.items():
-            data.append(node_pos_map(node))
-
-        # Detect feedback loops (cycles)
-        feedback_connections = []
-        for conn in pch["connections"]:
-            mod, block = conn["source"].split(".")
-            nmod, nblock = conn["destination"].split(".")
-            if mod == nmod:
-                # Self-loop, always a feedback
-                feedback_connections.append(conn)
-            else:
-                # Check for reverse connection (simple cycle)
-                for c2 in pch["connections"]:
-                    if (
-                        c2["source"].split(".")[0] == nmod
-                        and c2["destination"].split(".")[0] == mod
-                    ):
-                        feedback_connections.append(conn)
-                        break
-
-        @exit_after(3)
-        def make_connections(mod, block, nmod, nblock, src, dest, is_feedback=False):
-            try:
-                edge = nodes[int(mod)][0].set_output(
-                    src[int(block)], nodes[int(nmod)][0].input(dest[int(nblock)])
-                )
-                # Optionally, visually mark feedback edges
-                if is_feedback and edge:
-                    edge.set_color("#FF0000")  # Red for feedback
-            except KeyError as e:
-                print(conn, e)
-            except IndexError as e:
-                print(conn, e)
-
-        for conn in pch["connections"]:
-            mod, block = conn["source"].split(".")
-            nmod, nblock = conn["destination"].split(".")
-            src = data[int(mod)]
-            dest = data[int(nmod)]
-            try:
-                make_connections(mod, block, nmod, nblock, src, dest)
-            except KeyboardInterrupt:
-                graph.fit_to_selection()
-                self.ui.statusbar.showMessage("Expand incomplete.", timeout=5000)
-                self.msg.setWindowTitle("Patch Expand Failed")
-                self.msg.setText(
-                    "During construction of the expanded view of the patch, "
-                    "certain connections could not be made."
-                )
-                self.msg.setIcon(QMessageBox.Warning)
-                self.msg.setStandardButtons(QMessageBox.Ok)
-                self.msg.exec_()
-                return
-
-        # Optionally, warn if cycles detected
-        if feedback_connections:
-            self.ui.statusbar.showMessage(
-                f"Feedback loop(s) detected: {len(feedback_connections)}", timeout=5000
-            )
-            print(feedback_connections)
-
-        # auto layout nodes.
-        try:
-            graph.auto_layout_nodes()
-        except KeyError:
-            graph.reset_zoom()
-        except RecursionError as e:
-            graph.fit_to_selection()
-            self.ui.statusbar.showMessage("Expand incomplete.", timeout=5000)
-            self.msg.setWindowTitle("Auto Layout Failed")
-            self.msg.setText(
-                "During construction of the expanded view of the patch, "
-                "the automated layout failed."
-            )
-            self.msg.setIcon(QMessageBox.Warning)
-            self.msg.setStandardButtons(QMessageBox.Ok)
-            self.msg.exec_()
-
-        graph.fit_to_selection()
 
     def viz_page(self):
         """Either increases or decreases the current visualizer page,

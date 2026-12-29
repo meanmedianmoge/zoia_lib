@@ -9,7 +9,7 @@ lib/libzoib.so: $(SDK_SRC) $(SDK_HEADERS) include/zoib.h include/zoib_result.h $
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Iinclude -Ihost/libzoib -Ishared \
 	    -fvisibility=hidden -ffunction-sections -fPIC -shared -Wl,-z,defs,--gc-sections \
-	    $(SDK_SRC) $(LDFLAGS) -lz -o $@
+	    $(SDK_SRC) $(LDFLAGS) -lz -lm -o $@
 
 .PHONY: clean
 clean:

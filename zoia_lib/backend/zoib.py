@@ -13,12 +13,14 @@ from tempfile import mkstemp
 from time import monotonic
 
 from zoia_lib.backend import zoib_release
-from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID
+from zoia_lib.backend.zoib_layouts import matches_saved_jacks
+from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID, custom_function_ids
 
 PATCH_SIZE = 32768
 ABI_VERSION = 5
 OK, IO_ERROR, TIMEOUT = 0, 3, 4
-BUSY, NO_SERVICE, BAD_VERSION = 5, 18, 19
+BUSY, NOT_SUPPORTED, NO_SERVICE, BAD_VERSION = 5, 7, 18, 19
+PATCH_METER = 8
 STALE, RESTORED, LOST, SUPERSEDED = 8, 29, 30, 31
 Z2_SIGNATURE = b"\xf0\x7d\x5a\x32"
 CUSTOM_TYPE = 0x100
@@ -105,6 +107,11 @@ class ZoibObservation(c.Structure):
     ]
 
 
+class ZoibMeter(c.Structure):
+    """Display only. This reply has no patch identity or edit guard."""
+    _fields_ = [("slot", c.c_uint32), ("dsp_tenths", c.c_uint16), ("dsp_source", c.c_uint8)]
+
+
 class ZoibOption(c.Structure):
     _fields_ = [
         ("name", c.c_char * 64), ("count", c.c_uint), ("named", c.c_int),
@@ -145,6 +152,10 @@ class ZoibGraph(c.Structure):
 
 TypeVisitor = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(ZoibType))
 GraphVisitor = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(ZoibGraph))
+
+
+class DeviceBusy(RuntimeError):
+    """The pedal replied but cannot handle the request yet."""
 
 
 class PatchSendError(RuntimeError):
@@ -208,7 +219,7 @@ def load_sdk():
 
 
 @contextmanager
-def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3):
+def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3, ping=True):
     if connection.input is None or connection.output is None:
         raise RuntimeError("Connect both MIDI ports before transferring a patch.")
 
@@ -285,7 +296,7 @@ def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3):
                 "Use matching Monitor, Patch and PatchMid packages from Getting Started."
             )
         if result == BUSY:
-            raise RuntimeError("ZOIA is busy. Return to the patch grid and try again.")
+            raise DeviceBusy("ZOIA is busy. Return to the patch grid and try again.")
         if result in (STALE, SUPERSEDED):
             raise RuntimeError("The active patch changed during the transfer. Check the pedal before trying again.")
         if result == RESTORED:
@@ -304,7 +315,8 @@ def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3):
     session = c.c_void_p()
     try:
         check(sdk.zoib_create(c.byref(callbacks), timeout_ms, attempts, c.byref(session)), "Creating MIDI session")
-        check(sdk.zoib_ping(session), "Detecting ZoiB", monitor=True)
+        if ping:
+            check(sdk.zoib_ping(session), "Detecting ZoiB", monitor=True)
         yield sdk, session, check
     finally:
         sdk.zoib_destroy(session)
@@ -364,13 +376,15 @@ def read_patch(connection, cancelled):
         return _get_patch(*session)
 
 
-def _custom_catalog(sdk, patch, check):
+def _custom_catalog(sdk, patch, check, *, stock=None):
     catalog = {}
 
     @TypeVisitor
     def visit(_context, pointer):
         entry = pointer.contents
         if entry.code < CUSTOM_TYPE:
+            if stock is not None:
+                stock[entry.code] = [o.count for o in entry.options[:entry.count]]
             return OK
         options = []
         for option in entry.options[:entry.count]:
@@ -388,6 +402,23 @@ def _custom_catalog(sdk, patch, check):
     return catalog
 
 
+def _copy_custom_jacks(graph, nodes):
+    for node in graph.nodes[:graph.node_count]:
+        if node.code >= CUSTOM_TYPE:
+            nodes[node.page, node.key] = (node.code - CUSTOM_TYPE, list(node.options), {})
+    for jack in graph.jacks[:graph.jack_count]:
+        node = nodes.get((jack.page, jack.key))
+        if node is None:
+            continue
+        direction = "in" if jack.input else "out"
+        signal = "audio" if jack.audio else "cv"
+        name = jack.name.decode("utf-8", "replace") or direction
+        node[2][f"{name} [{jack.jack}]"] = {
+            "type": f"{signal}_{direction}", "position": jack.jack,
+            "isParam": bool(jack.input and not jack.audio),
+        }
+
+
 def _custom_jacks(sdk, patch, check):
     # All graph pointers expire when the SDK visitor returns.
     nodes = {}
@@ -398,20 +429,7 @@ def _custom_jacks(sdk, patch, check):
         nonlocal revision
         graph = pointer.contents
         revision = graph.revision
-        for node in graph.nodes[:graph.node_count]:
-            if node.code >= CUSTOM_TYPE:
-                nodes[node.page, node.key] = (node.code - CUSTOM_TYPE, list(node.options), {})
-        for jack in graph.jacks[:graph.jack_count]:
-            node = nodes.get((jack.page, jack.key))
-            if node is None:
-                continue
-            direction = "in" if jack.input else "out"
-            signal = "audio" if jack.audio else "cv"
-            name = jack.name.decode("utf-8", "replace") or direction
-            node[2][f"{name} [{jack.jack}]"] = {
-                "type": f"{signal}_{direction}", "position": jack.jack,
-                "isParam": bool(jack.input and not jack.audio),
-            }
+        _copy_custom_jacks(graph, nodes)
         return OK
 
     check(sdk.zoib_patch_graph(patch, visit, None), "Reading ZoiB patch points")
@@ -420,56 +438,149 @@ def _custom_jacks(sdk, patch, check):
     return nodes
 
 
+def _apply_custom_jacks(module, nodes):
+    address = (module["page"], module["position"][0])
+    node = nodes.get(address)
+    if not node or node[:2] != (module["function_id"], module["options_binary"]):
+        return
+    blocks = node[2]
+    # PATCHMID has no missing flag. As in libzoib, match the proxy's one
+    # fixed jack, since the user can rename the node. The catalog can
+    # already contain the restored package while this instance is stale.
+    if len(blocks) == 1 and blocks.get("unknown fn [0]", {}).get("type") == "cv_in":
+        module["zoib_placeholder"] = True
+        return
+    if not matches_saved_jacks(module, blocks):
+        return
+    module["blocks"] = blocks
+    module["zoib_jacks"] = True
+
+
+def _custom_grid_warning(modules):
+    """Only a matched live graph tells us the width of a custom module."""
+    starts = {(m["page"], m["position"][0]): m for m in modules if "panel_key" not in m}
+    for (page, start), module in starts.items():
+        if not module.get("zoib_jacks"):
+            continue
+        # Enabled jacks occupy consecutive cells even when their saved IDs have gaps.
+        end = start + len(module["blocks"])
+        for key in range(start + 1, min(end, 40)):
+            other = starts.get((page, key))
+            if other:
+                return (f"{module['type']} overlaps {other['type']} on page {page + 1}, "
+                        f"row {key // 8 + 1}, column {key % 8 + 1}. "
+                        "One block may hide the other on the grid.")
+        if end > 40:
+            return f"{module['type']} extends past the end of page {page + 1}. Check the layout before saving."
+    return ""
+
+
 def read_editor_patch(connection, cancelled):
     """Download an editable snapshot and best-effort, document-local metadata."""
     with _patch_session(connection, cancelled) as session:
-        document = PatchBinary().parse_data(_get_patch(*session))
-        custom = [m for m in document["modules"] if m["mod_idx"] == ZOIB_MODULE_ID]
+        # A document may only start incremental edits from a stable read.
+        # Keep ordinary reads available on devices without observation support.
         try:
-            catalog = _custom_catalog(*session)
-            document["zoib_catalog"] = catalog
-            for module in custom:
-                entry = catalog.get(module["function_id"])
-                if entry:
-                    module["type"] = entry["name"]
-                    module["zoib_options"] = entry["options"]
-            if custom:
-                nodes = _custom_jacks(*session)
-                for module in custom:
-                    address = (module["page"], module["position"][0])
-                    node = nodes.get(address)
-                    if not node or node[:2] != (module["function_id"], module["options_binary"]):
-                        continue
-                    blocks = node[2]
-                    if sum(b["isParam"] for b in blocks.values()) != module["params"]:
-                        continue
-                    # Keep every saved cable endpoint and starred control identifiable.
-                    ports = {(b["position"], b["type"].split("_")[-1]): b for b in blocks.values()}
-                    if any((b["position"], b["type"]) not in ports or
-                           (b["isParam"] and not ports[b["position"], b["type"]]["isParam"])
-                           for b in module["blocks"].values()):
-                        continue
-                    module["blocks"] = blocks
-                    module["zoib_jacks"] = True
-                if any(not m.get("zoib_jacks") for m in custom):
-                    document["zoib_warning"] = "Some custom patch points did not match the snapshot."
-        except RuntimeError as error:
+            before = _patch_state(*session)
+        except RuntimeError:
             if cancelled.is_set():
                 raise
-            document["zoib_warning"] = str(error)
-        return document
+            before = None
+        return _editor_snapshot(session, cancelled, before)
+
+
+def _editor_snapshot(session, cancelled, before, custom_jacks=None):
+    """A module edit already has a graph for this revision. Reuse its copied jacks."""
+    document = PatchBinary().parse_data(_get_patch(*session))
+    custom = [m for m in document["modules"] if m["mod_idx"] == ZOIB_MODULE_ID]
+    missing = set()
+    available = []
+    try:
+        # PatchMid omits stock types that cannot be inserted live.
+        stock = {}
+        catalog = _custom_catalog(*session, stock=stock)
+        document["zoib_stock_types"] = list(stock)
+        document["zoib_option_counts"] = stock
+        document["zoib_catalog"] = catalog
+        for module in custom:
+            fid = module["function_id"]
+            if fid not in catalog:
+                missing.add(fid)
+                module["zoib_placeholder"] = True
+                continue
+            module["type"] = catalog[fid]["name"]
+            module["zoib_options"] = catalog[fid]["options"]
+            available.append(module)
+        if available:
+            nodes = custom_jacks if custom_jacks is not None else _custom_jacks(*session)
+            for module in available:
+                _apply_custom_jacks(module, nodes)
+                if module.get("zoib_placeholder"):
+                    module.pop("zoib_options")
+            if any(not m.get("zoib_jacks") for m in available):
+                document["zoib_warning"] = "Some custom patch points did not match the snapshot."
+    except RuntimeError as error:
+        if cancelled.is_set():
+            raise
+        document["zoib_warning"] = str(error)
+
+    placeholders = {m["function_id"] for m in custom if m.get("zoib_placeholder")}
+    if placeholders:
+        labels = ", ".join(zoib_release.module_label(fid) for fid in sorted(placeholders))
+        recovery = (zoib_release.MODULE_RECOVERY if missing else
+                    "The modules are available now. Reload the original patch on ZOIA.")
+        document["zoib_warning"] = (
+            f"“unknown fn” placeholder for {labels}. Don’t save this patch. "
+            f"Saving may lose connections. {recovery} Use Read From ZOIA again."
+        )
+    conflicts = zoib_release.module_conflicts(
+        {m["function_id"] for m in available}, document.get("zoib_catalog", {})
+    )
+    warnings = (conflicts, document.get("zoib_warning"), _custom_grid_warning(document["modules"]))
+    if any(warnings):
+        document["zoib_warning"] = " ".join(filter(None, warnings))
+    if before and not document.get("zoib_warning"):
+        try:
+            if _patch_state(*session) == before:
+                document["zoib_state"] = before
+        except RuntimeError:
+            if cancelled.is_set():
+                raise
+    return document
+
+
+def _observe(sdk, patch, check):
+    observation = ZoibObservation()
+    check(sdk.zoib_patch_observe(patch, c.byref(observation)), "Checking the active patch")
+    return observation
 
 
 def _patch_state(sdk, patch, check):
-    observation = ZoibObservation()
-    check(sdk.zoib_patch_observe(patch, c.byref(observation)), "Checking the active patch")
+    observation = _observe(sdk, patch, check)
     return observation.slot, observation.revision, observation.values
 
 
+def read_active_status(connection, cancelled, *, probe=False, fast=False):
+    """Negotiate once on connect. Never silently fall back during fast polling."""
+    with _patch_session(connection, cancelled, timeout_ms=250, attempts=1, ping=not fast) as session:
+        sdk, patch, check = session
+        if probe and hasattr(sdk, "zoib_patch_meter"):
+            features = c.c_uint32()
+            sdk.zoib_patch_features.argtypes = (c.c_void_p, c.POINTER(c.c_uint32))
+            result = sdk.zoib_patch_features(patch, c.byref(features))
+            if result != NOT_SUPPORTED:  # Older PatchMid may not implement FEATURES.
+                check(result, "Checking meter support")
+                fast = bool(features.value & PATCH_METER)
+        if fast:
+            reading = ZoibMeter()
+            sdk.zoib_patch_meter.argtypes = (c.c_void_p, c.POINTER(ZoibMeter))
+            check(sdk.zoib_patch_meter(patch, c.byref(reading)), "Reading slot and DSP")
+            return reading
+        return _observe(*session)
+
+
 def read_active_slot(connection, cancelled):
-    """Read the current slot without downloading the patch."""
-    with _patch_session(connection, cancelled, timeout_ms=250, attempts=1) as session:
-        return _patch_state(*session)[0]
+    return read_active_status(connection, cancelled).slot
 
 
 def _used_patch_bytes(image):
@@ -522,9 +633,29 @@ def _save_backup(image, directory, slot):
     return path
 
 
-def send_patch(connection, cancelled, image, backup_directory, confirm):
+def _check_custom_modules(ids, catalog, expected):
+    for fid in sorted(ids):
+        if fid not in catalog:
+            raise RuntimeError(
+                f"{zoib_release.module_label(fid)} is not active on ZOIA. "
+                "Restore the package in /ZOIB/ and choose “Load modules from SD” or reboot before retrying."
+            )
+        if expected is not None:
+            if expected.get(fid) != catalog[fid]:
+                raise RuntimeError(
+                    f"Custom module #{fid} was unavailable or its name or options changed. "
+                    "Check the loaded packages and reopen the original patch."
+                )
+    if expected is None:
+        conflicts = zoib_release.module_conflicts(ids, catalog)
+        if conflicts:
+            raise RuntimeError(f"{conflicts} Check which package should be loaded before retrying.")
+
+
+def send_patch(connection, cancelled, image, backup_directory, confirm, *, expected_catalog=None):
     """Back up the current patch and send only after confirm accepts that backup."""
     _used_patch_bytes(image)
+    ids = custom_function_ids(image)
     with _patch_session(connection, cancelled) as session:
         state = _patch_state(*session)
         original = _get_patch(*session)
@@ -536,6 +667,9 @@ def send_patch(connection, cancelled, image, backup_directory, confirm):
         if cancelled.is_set() or not confirm(backup, slot) or cancelled.is_set():
             return None
 
+        if ids:
+            # The user may have switched devices or packages since opening the editor.
+            _check_custom_modules(ids, _custom_catalog(*session), expected_catalog)
         if _patch_state(*session) != state:
             raise RuntimeError("The active patch changed after the backup. Start a new Send to ZOIA.")
         current = _get_patch(*session)

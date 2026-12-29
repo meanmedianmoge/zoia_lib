@@ -6,7 +6,7 @@ if [[ ! -x "$PYTHON" ]]; then
     echo "error: Python environment missing. Run bash tools/env.sh from $ROOT, or set ZOIA_PYTHON in Xcode Build Settings."
     exit 1
 fi
-"$PYTHON" -c 'import PyInstaller, PySide6, NodeGraphQt, requests, furl, jsonschema, rarfile, rtmidi2' || {
+"$PYTHON" -c 'import PyInstaller, PySide6, requests, furl, jsonschema, rarfile, rtmidi2' || {
     echo "error: Install desktop dependencies with bash tools/env.sh before building."
     exit 1
 }

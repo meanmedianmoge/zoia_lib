@@ -197,7 +197,7 @@ QTabWidget::tab-bar {
     border-bottom: 1px solid #31363b;
 }
 
-QHeaderView, QMainWindow, QTabBar, QTabWidget {
+QHeaderView, QMainWindow, QTabBar, QTabWidget, QWidget#page_layout_grid, QWidget#classic_details {
     background-color: #31363b;
 }
 
@@ -218,4 +218,14 @@ QStatusBar, QRadioButton {
 
 QScrollBar:vertical, QScrollBar:horizontal {
     background-color: #2A2929;
+}
+
+QWidget#routing_editor QCheckBox:enabled,
+QWidget#routing_editor QGroupBox, QWidget#routing_editor QLabel {
+    color: #FFF;
+    background-color: transparent;
+}
+
+QWidget#routing_editor QTabBar::tab {
+    width: 104px;
 }

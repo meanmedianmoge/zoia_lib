@@ -12,6 +12,29 @@ with open(meipass("zoia_lib/common/schemas/ModuleIndex.json")) as f:
 ZOIB_MODULE_ID = 250
 
 
+def custom_function_ids(image):
+    """Read dependencies from module headers without decoding stock layouts."""
+    # Avoid imposing record-length checks on stock files. A match here is
+    # only a candidate: the same bytes can occur in parameters or saved data.
+    if struct.pack("<I", ZOIB_MODULE_ID) not in image:
+        return set()
+    if len(image) < 24:
+        raise ValueError("Incomplete ZOIA patch header.")
+    count = struct.unpack_from("<I", image, 20)[0]
+    position = 24
+    ids = set()
+    for _ in range(count):
+        if position + 40 > len(image):
+            raise ValueError("Incomplete ZOIA module header.")
+        words, module_id = struct.unpack_from("<II", image, position)
+        if words < 10 or position + words * 4 > len(image):
+            raise ValueError("Invalid ZOIA module length.")
+        if module_id == ZOIB_MODULE_ID:
+            ids.add(image[position + 39])
+        position += words * 4
+    return ids
+
+
 class PatchBinary(Patch):
     """The PatchBinary class is a child of the Patch class. It is
     responsible for ZOIA patch binary analysis.

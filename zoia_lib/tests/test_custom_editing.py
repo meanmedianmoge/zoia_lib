@@ -10,8 +10,9 @@ from PySide6.QtWidgets import QApplication, QComboBox, QGroupBox, QLabel, QMessa
 
 from zoia_lib.backend.patch_binary import PatchBinary
 from zoia_lib.backend.patch_encode import PatchEncoder
-from zoia_lib.backend.zoib_layouts import matching_layouts
+from zoia_lib.backend.zoib_layouts import matching_layouts, resolve_offline_jacks
 from zoia_lib.interface.ZOIALibrarian_editor import PatchBuilderEditor
+from zoia_lib.interface.routing_options import stage_options
 
 
 class TestCustomEditing(unittest.TestCase):
@@ -97,6 +98,60 @@ class TestCustomEditing(unittest.TestCase):
             [0, 0, 0, 4, 0, 0, 0, 4], [1, 1, 1, 0, 0, 0, 0, 15],
         ])
 
+    def test_offline_custom_audio_and_modulation_in_simple(self):
+        for fid in (2, 15, 4):
+            self.add(fid)
+        self.editor.connections = [
+            {"source": "0.2", "destination": "1.0", "strength": 100},
+            {"source": "2.0", "destination": "1.1", "strength": 100},
+        ]
+        data = self.round_trip()
+        editor = PatchBuilderEditor(patch_dict=data)
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        view.tabs.setCurrentWidget(view.simple)
+        self.assertTrue(view.doc.compatible("0.2", "1.0"))
+        self.assertTrue(view.doc.compatible("2.0", "1.1"))
+        self.assertNotIn("1.2", view.doc.points)
+        self.assertEqual(view.doc.points["1.4"].kind, "audio_out")
+        self.assertEqual([view.simple.blocks[i].name for i in (0, 1)], ["Repitch", "Slope Filter"])
+        self.assertIn("cutoff", view.simple.links[2, 1, "cv"].toolTip())
+        self.assertFalse(editor.zoib_catalog)
+        self.assertFalse(editor.zoib_layouts)
+        self.assertNotIn("zoib_jacks", data["modules"][0])
+        rebuilt = PatchBinary().parse_data(PatchEncoder().encode(editor._build_patch_dict(), terminate_names=True))
+        self.assertEqual(rebuilt["modules"], data["modules"])
+        self.assertEqual(rebuilt["connections"], data["connections"])
+
+    def test_offline_layout_rejects_incompatible_data_and_device_placeholders(self):
+        self.add(15)
+        for changes in (
+            {"params": 1}, {"version": 1}, {"size_of_saveable_data": 4}, {"zoib_placeholder": True},
+            {"options_binary": [0, 0, 2, 0, 0, 0, 0, 15]},
+            {"blocks": {"out_2": {"position": 2, "type": "out", "isParam": False}}},
+            {"blocks": {"in_0": {"position": 0, "type": "in", "isParam": True}}},
+        ):
+            with self.subTest(changes=changes):
+                module = dict(self.round_trip()["modules"][0], **changes)
+                resolve_offline_jacks([module])
+                self.assertNotIn("zoib_jacks", module)
+        editor = PatchBuilderEditor(patch_dict=self.round_trip(), from_device=True)
+        self.addCleanup(editor.close)
+        self.assertNotIn("zoib_jacks", editor.selected_modules[0][1])
+
+    def test_restored_slope_in_picker_does_not_enable_sending_a_placeholder(self):
+        self.add(15)
+        doc = self.round_trip()
+        doc["zoib_catalog"] = self.catalog
+        doc["modules"][0]["zoib_placeholder"] = True
+        editor = PatchBuilderEditor(patch_dict=doc, from_device=True)
+        self.addCleanup(editor.close)
+        self.assertIn("unknown fn", editor.selected_list.item(0).text())
+        self.assertNotIn(15, editor.zoib_layouts)
+        with patch.object(QMessageBox, "warning") as warning:
+            editor._send_to_zoia()
+        self.assertIn("Read From ZOIA", warning.call_args.args[2])
+
     def test_stock_layout_and_custom_defaults(self):
         ed = self.editor
         directory = TemporaryDirectory()
@@ -159,6 +214,26 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(doc["connections"][0]["source"], "2.4")
         self.assertEqual(doc["modules"][2]["parameters_raw"], [12345, 0])
         self.assertEqual(doc["modules"][2]["options_binary"][2], 1)
+
+    def test_experimental_options_remap_conditional_output_and_undo(self):
+        self.add(15)
+        self.add(2)
+        ed = self.editor
+        ed.selected_modules[0][1]["parameters_raw"] = [23456, 45678]
+        ed._add_connection(0, 4, 1, 0, 97, 0)
+        ed.routing_editor.tabs.setCurrentWidget(ed.routing_editor.rack)
+        panel = ed.routing_editor
+        with self.assertRaisesRegex(ValueError, "Disconnect"):
+            stage_options(ed, 0, {2: 0}, live=object())
+        panel._submit(stage_options(ed, 0, {2: 0}, "Green"), "edit")
+        data = self.round_trip()
+        self.assertEqual(data["connections"][0]["source"], "0.2")
+        self.assertEqual(data["modules"][0]["parameters_raw"], [23456])
+        self.assertEqual(data["modules"][0]["color"], "Green")
+        panel.undo.click()
+        data = self.round_trip()
+        self.assertEqual(data["connections"][0]["source"], "0.4")
+        self.assertEqual(data["modules"][0]["parameters_raw"], [23456, 45678])
 
     def test_existing_instance_preserves_raw_values_and_star(self):
         self.add(15)
