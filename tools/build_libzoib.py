@@ -22,6 +22,7 @@ def build(source, destination):
     else:
         raise SystemExit(f"No ZoiB checkout or extracted SDK found in {source}")
 
+    libraries = ["-lz"]
     if sys.platform == "darwin":
         filename = "libzoib.dylib"
         arch = os.environ.get("ZOIA_TARGET_ARCH") or platform.machine()
@@ -36,6 +37,7 @@ def build(source, destination):
     elif sys.platform.startswith("linux"):
         filename = "libzoib.so"
         flags = ["-shared", "-Wl,-z,defs"]
+        libraries.append("-lm")
     else:
         raise SystemExit(f"Unsupported libzoib platform: {sys.platform}")
 
@@ -50,7 +52,7 @@ def build(source, destination):
         output = Path(temp) / filename
         subprocess.run([
             compiler, "-O2", "-std=c11", *flags, "-Ishared", "-Ihost/libzoib",
-            f"-I{headers}", *sources, "-lz", "-o", output,
+            f"-I{headers}", *sources, *libraries, "-o", output,
         ], cwd=sdk, check=True)
         output.replace(library)
     if source == VENDOR:
