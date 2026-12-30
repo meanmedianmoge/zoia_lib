@@ -252,11 +252,9 @@ class PatchBinary(Patch):
             curr_step += 4
         # Get number of pages and fill with blank strings
         max_page = max((m["page"] for m in modules), default=0)
-        n_pages = min(max_page + 1, self.MAX_PAGES)
+        n_pages = min(max(max_page + 1, len(pages)), self.MAX_PAGES)
         while len(pages) < n_pages:
             pages += [""]
-        if len(pages) > n_pages:
-            pages = pages[:n_pages]
         pages_count = n_pages
 
         starred = []
@@ -309,6 +307,7 @@ class PatchBinary(Patch):
             "connections": connections,
             "pages": pages,
             "pages_count": pages_count,
+            "page_name_count": min(pages_count_raw, self.MAX_PAGES),
             "starred": starred,
             "colors": colors,
             "meta": {

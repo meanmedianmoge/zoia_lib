@@ -1,4 +1,4 @@
-/* Read the 2.5.1 services directly. No package metadata or firmware changes. */
+/* Read the same services on 2.5.1 and 2.6.0, independent of the ZPK format. */
 #include "internal.h"
 #include "wire/monitor.h"
 #include "wire/powf.h"

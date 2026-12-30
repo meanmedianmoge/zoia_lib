@@ -135,7 +135,9 @@ ZOIB_API zoib_result zoib_packages(zoib_session *, zoib_package_fn, void *);
 struct zoib_blob { const uint8_t *bytes; size_t size; };
 enum zoib_action { ZOIB_UNCHANGED, ZOIB_LOADED, ZOIB_REPLACED };
 struct zoib_install_item { enum zoib_action action; struct zoib_live_package package; };
-/* Offline metadata and checksum check. Doesn't try to place or run it. */
+/* Offline metadata and checksum check for ZPK v4. Host ABI 5 is unchanged.
+ * A matching resident ID alone does not establish SD loader compatibility.
+ * Use boot.zbx and packages from the same build. */
 ZOIB_API zoib_result zoib_pkg_info(const struct zoib_blob *, struct zoib_package_info *);
 
 /* Install in RAM, not on the card. Load dependencies first. A matching
@@ -221,6 +223,11 @@ ZOIB_API zoib_result zoib_sd_get(zoib_sd *, const char *name, void *buffer, size
 ZOIB_API zoib_result zoib_sd_put(zoib_sd *, const char *name, const void *buffer, size_t size,
                                  int replace, size_t *acknowledged);
 
+/* Permanently delete one writable file from /ZOIB/. No wildcards.
+ * ENOENT if absent. Older SDMIDI returns ENOTSUP. After a lost reply,
+ * check the card before retrying. An interruption can leave an empty file. */
+ZOIB_API zoib_result zoib_sd_remove(zoib_sd *, const char *name);
+
 
 /* Assets: SD files compiled on the host
  * ======================================================================== */
@@ -300,7 +307,7 @@ ZOIB_API void zoib_compiled_free(struct zoib_compiled *);
 /* PATCHMID: live patches
  * ======================================================================== */
 
-/* Load matching MONITOR, ZBASE, PATCH and PATCHMID packages. SDMIDI and
+/* Load matching MONITOR, ZBASE and PATCHMID packages. SDMIDI and
  * PANEL are optional. Live edits require a stable graph. You can browse
  * the patch or page list or inspect a jack while editing. An insert or
  * new connection preserves jack focus. Other edits can return to the grid.

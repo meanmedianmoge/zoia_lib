@@ -53,10 +53,10 @@ def firmware_page():
     <p>Choose <b>Download and prepare</b> or <b>Open ZIP…</b> if you already have
     <b>{release.ARCHIVE}.zip</b>. Pick a folder on your computer.
     Librarian verifies the ZIP. The <b>sdcard</b> folder contains the firmware,
-    bootloader and six required Live Editor packages. <b>Show Extras</b> opens the
+    bootloader and five required Live Editor packages. <b>Show Extras</b> opens the
     separate <b>optional</b> folder. The original ZIP stays alongside both folders.
     MIDI installs read that ZIP directly and verify it again before use.</p>
-    <p><a href="{DOCS}/packages/powf.md">POWF</a> and <a href="{DOCS}/packages/sram.md">SRAM</a>
+    <p><a href="{DOCS}/packages/unity.md">UNITY</a>, <a href="{DOCS}/packages/powf.md">POWF</a> and <a href="{DOCS}/packages/sram.md">SRAM</a>
     are experimental. For manual installation, choose <b>Show Download Folder</b> and open
     <b>extras/</b> in the original ZIP. Read the precautions before testing.</p>
     <p><a href="{release.PROJECT}/releases/tag/{release.VERSION}">Release notes and ZIP</a>
@@ -67,23 +67,24 @@ def firmware_page():
 
 SD_CARD = f"""
 <h2>Install from a FAT32 SD card</h2>
-<p><b>Updating from 2.5.0 or an earlier 2.5.1 ZIP?</b> Download the current ZIP.
-Save your edits and back up the card. Use <b>Install Required… → Install on SD</b>
-to update changed packages, including ZBase. Reboot and click <b>Check Again</b>.
-The firmware and bootloader are unchanged. If you already have the SRAM build,
-only the optional POWF package is new.</p>
-<p><b>Already running the matching ZoiB firmware?</b> Keep the firmware image off the card.
-Try <b>Install Required…</b> over MIDI in step 3. For a manual update, follow the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>,
-check the <a href="{DOCS}/packages/patchmid.md">patch services</a> in step 2 below and reboot.</p>
-<p><b>1. Copy two items.</b> Click <b>Show SD files</b> or open the <b>sdcard</b> folder in the extracted ZIP.
+<p><b>Upgrading from 2.5.x?</b> ZPK v4 requires a new loader and matching packages.
+Save edits, switch to a patch without custom modules, power off and back up the card.
+Move old .zpk files out of /ZOIB/. Copy <b>boot.zbx and all five packages</b> from
+the prepared sdcard/zoib/ folder together. Replace optional packages with v4 builds.
+Keep patches, settings and assets. The 2.5.1 resident image is unchanged, so skip
+the firmware file. Reboot and click <b>Check Again</b>.</p>
+<p>Remove any standalone <b>patch.zpk</b> before rebooting. PatchMid includes live editing.</p>
+<p><b>Already running the matching 2.6.0 loader?</b> Use <b>Install Required…</b>
+over MIDI to repair packages. See the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>.</p>
+<p><b>1. First installation only. Copy two items.</b> Click <b>Show SD files</b> or open the <b>sdcard</b> folder in the extracted ZIP.
 Copy <b>{release.FIRMWARE}</b> and the entire <b>zoib</b> folder directly to the top
 level of the card. Leave the ZIP and enclosing folder on your computer. Remove any
 other firmware images from the card root first.</p>
 <p><b>2. Check the files.</b> Inside <b>zoib/</b> you should see
 <b>boot.zbx</b>, <b>zbase.zpk</b>, <b>monitor.zpk</b>,
-<b>patch.zpk</b>, <b>patchmid.zpk</b>, <b>panel.zpk</b> and <b>sdmidi.zpk</b>.
-The guide includes all six packages. If you unzipped the original release manually,
-copy the last four packages from <b>extras/</b> into <b>zoib/</b>.</p>
+<b>patchmid.zpk</b>, <b>panel.zpk</b> and <b>sdmidi.zpk</b>.
+The guide includes all five packages. If you unzipped the original release manually,
+copy the last three packages from <b>extras/</b> into <b>zoib/</b>.</p>
 <p><b>Optional modules.</b> Click <b>Show Extras</b> to see the separate module files.
 Copy only selected .zpk files into <b>zoib/</b> or add them later over MIDI.
 The <b>pedal-only</b> folder is for ZOIA pedals, excluding Euroburo.</p>
@@ -117,7 +118,7 @@ The DSP reading comes from the grid meter or the latest audio block and can
 miss brief spikes. Librarian checks the current slot again before sending.</p>
 <p><b>Missing or different packages?</b> Click <b>Install Required…</b>
 to restore the release packages.
-<b>Install on SD</b> uses the verified release to repair the six required packages.
+<b>Install on SD</b> uses the verified release to repair the five required packages.
 Librarian loads SdMidi if needed, backs up changed files on your computer and checks each write.
 Keep the card inserted from boot, stay on the patch grid and leave power and MIDI connected.</p>
 <p>Missing packages can start immediately. <b>Load Until Reboot</b> lets you try them
@@ -155,7 +156,7 @@ Hold the pointer near the top or bottom edge to scroll. Right-click an empty pad
 or remove the selected module from any tab.
 In Async mode, Undo brings back its cables too. With <b>Live edits (ZoiB)</b>
 enabled, module changes go straight to the pedal and clear both undo histories.
-Start on the grid. With the updated ZoiB 2.5.1 PATCH service you can browse
+Start on the grid. With the ZoiB 2.6.0 PatchMid service you can browse
 patch and page lists while editing. Return to the grid to refresh module
 defaults automatically and re-enable export. If you disconnect first,
 use <b>Read From ZOIA</b> to get a complete copy.</p>

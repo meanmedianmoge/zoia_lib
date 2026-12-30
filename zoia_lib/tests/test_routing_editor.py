@@ -51,6 +51,27 @@ class TestRoutingEditor(unittest.TestCase):
         self.view = self.editor.routing_editor
         self.doc = self.view.doc
 
+    def test_device_color_headers_and_sparse_page_names(self):
+        encoder = PatchEncoder()
+        for count in (0, 1, 2):
+            with self.subTest(count=count):
+                patch = self.editor._build_patch_dict()
+                patch.update(pages=[""] * count, pages_count=count, page_name_count=count)
+                patch["modules"][0].update(header_color_id=3, color="Blue")
+                image = encoder.encode(patch, param_order_mode="order")
+                doc = PatchBinary().parse_data(image)
+                self.assertEqual(doc["pages"], ["", ""])
+                self.assertEqual(doc["page_name_count"], count)
+                editor = PatchBuilderEditor(patch_dict=doc, from_device=True)
+                self.addCleanup(editor.close)
+                self.assertEqual(encoder.encode(editor._build_patch_dict(), param_order_mode="order"), image)
+                editor._pending_page_names = {1: "Voices"}
+                editor._on_color_changed(0, ["Green"], 0)
+                edited = PatchBinary().parse_data(encoder.encode(editor._build_patch_dict()))
+                self.assertEqual(edited["pages"], ["", "Voices"])
+                self.assertEqual(edited["modules"][0]["header_color_id"], 2)
+                self.assertEqual(edited["colors"][0], 2)
+
     def test_classic_default_and_nested_views(self):
         editor = PatchBuilderEditor()
         self.addCleanup(editor.close)

@@ -45,6 +45,36 @@ class TestCustomEditing(unittest.TestCase):
         image = PatchEncoder().encode(self.editor._build_patch_dict(), terminate_names=True)
         return PatchBinary().parse_data(image)
 
+    def test_sync_gate_transport_and_duration(self):
+        self.add(16)
+        for i, value in enumerate([15, 7, 6, 9]):
+            self.choose(i, value)
+        module = self.round_trip()["modules"][0]
+        self.assertEqual(module["options_binary"], [15, 7, 6, 9, 0, 0, 0, 16])
+        resolve_offline_jacks([module])
+        self.assertEqual(module["type"], "Sync Gate")
+        self.assertEqual(len(module["blocks"]), 4)
+
+    def test_poly_pitch_options_and_conditional_outputs(self):
+        self.add(193)
+        for i, value in enumerate([5, 3, 6, 0, 0, 1]):
+            self.choose(i, value)
+        module = self.round_trip()["modules"][0]
+        self.assertEqual(module["options_binary"], [5, 3, 6, 0, 0, 1, 0, 193])
+        resolve_offline_jacks([module])
+        self.assertEqual(module["type"], "Poly Pitch")
+        self.assertEqual(len(module["blocks"]), 13)
+        self.choose(5, 2)
+        self.choose(2, 0)
+        self.choose(0, 1)
+        self.choose(1, 2)
+        self.choose(3, 1)
+        self.choose(4, 1)
+        module = self.round_trip()["modules"][0]
+        self.assertEqual(module["options_binary"], [1, 2, 0, 1, 1, 2, 0, 193])
+        resolve_offline_jacks([module])
+        self.assertEqual(len(module["blocks"]), 3)
+
     def test_function_ids_are_only_in_tooltips(self):
         for i in range(self.group.childCount()):
             item = self.group.child(i)
@@ -55,15 +85,15 @@ class TestCustomEditing(unittest.TestCase):
             self.assertNotIn("Function ID", preview.text())
             self.assertEqual(preview.toolTip(), f"Function ID {fid}")
             self.assertEqual(item.toolTip(0), preview.toolTip())
-        self.add(15)
+        self.add(192)
         header = self.editor.details_layout.itemAt(0).widget()
         self.assertEqual(header.text(), "<b>Slope Filter</b>")
-        self.assertIn("Function ID 15", header.toolTip())
-        self.assertIn("Function ID 15", self.editor.selected_list.item(0).toolTip())
+        self.assertIn("Function ID 192", header.toolTip())
+        self.assertIn("Function ID 192", self.editor.selected_list.item(0).toolTip())
 
     def test_custom_patch_point_labels_and_tooltips(self):
         self.add(4)
-        self.add(15)
+        self.add(192)
         root = self.editor.details_scroll.widget()
         labels = {label.text(): label.toolTip() for label in root.findChildren(QLabel)}
         self.assertEqual(labels["cutoff:"], "cutoff [1]")
@@ -82,10 +112,10 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(inp.currentData(), 3)
 
     def test_add_and_edit_device_modules(self):
-        for fid in [2, 3, 4, 15]:
+        for fid in [2, 3, 4, 192]:
             self.add(fid)
         doc = self.round_trip()
-        self.assertEqual([m["function_id"] for m in doc["modules"]], [2, 3, 4, 15])
+        self.assertEqual([m["function_id"] for m in doc["modules"]], [2, 3, 4, 192])
         self.assertEqual([m["parameters_raw"] for m in doc["modules"]],
                          [[32768], [13093, 65535, 0], [], [36988, 0]])
         self.assertEqual([m["size"] for m in doc["modules"]], [15, 17, 14, 16])
@@ -95,11 +125,11 @@ class TestCustomEditing(unittest.TestCase):
         doc = self.round_trip()
         self.assertEqual([m["options_binary"] for m in doc["modules"]], [
             [4, 0, 0, 0, 0, 0, 0, 2], [3, 1, 0, 2, 0, 0, 0, 3],
-            [0, 0, 0, 4, 0, 0, 0, 4], [1, 1, 1, 0, 0, 0, 0, 15],
+            [0, 0, 0, 4, 0, 0, 0, 4], [1, 1, 1, 0, 0, 0, 0, 192],
         ])
 
     def test_offline_custom_audio_and_modulation_in_simple(self):
-        for fid in (2, 15, 4):
+        for fid in (2, 192, 4):
             self.add(fid)
         self.editor.connections = [
             {"source": "0.2", "destination": "1.0", "strength": 100},
@@ -124,10 +154,10 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(rebuilt["connections"], data["connections"])
 
     def test_offline_layout_rejects_incompatible_data_and_device_placeholders(self):
-        self.add(15)
+        self.add(192)
         for changes in (
             {"params": 1}, {"version": 1}, {"size_of_saveable_data": 4}, {"zoib_placeholder": True},
-            {"options_binary": [0, 0, 2, 0, 0, 0, 0, 15]},
+            {"options_binary": [0, 0, 2, 0, 0, 0, 0, 192]},
             {"blocks": {"out_2": {"position": 2, "type": "out", "isParam": False}}},
             {"blocks": {"in_0": {"position": 0, "type": "in", "isParam": True}}},
         ):
@@ -140,14 +170,14 @@ class TestCustomEditing(unittest.TestCase):
         self.assertNotIn("zoib_jacks", editor.selected_modules[0][1])
 
     def test_restored_slope_in_picker_does_not_enable_sending_a_placeholder(self):
-        self.add(15)
+        self.add(192)
         doc = self.round_trip()
         doc["zoib_catalog"] = self.catalog
         doc["modules"][0]["zoib_placeholder"] = True
         editor = PatchBuilderEditor(patch_dict=doc, from_device=True)
         self.addCleanup(editor.close)
         self.assertIn("unknown fn", editor.selected_list.item(0).text())
-        self.assertNotIn(15, editor.zoib_layouts)
+        self.assertNotIn(192, editor.zoib_layouts)
         with patch.object(QMessageBox, "warning") as warning:
             editor._send_to_zoia()
         self.assertIn("Read From ZOIA", warning.call_args.args[2])
@@ -158,7 +188,7 @@ class TestCustomEditing(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         ed.patch_save = SimpleNamespace(back_path=directory.name)
         self.add(2)
-        self.add(15)
+        self.add(192)
         root = ed.details_scroll.widget()
         group = next(g for g in root.findChildren(QGroupBox) if g.title() == "Module Options")
         grid = group.layout()
@@ -175,7 +205,7 @@ class TestCustomEditing(unittest.TestCase):
         with patch.object(QMessageBox, "information"):
             click("Save as Default Override")
         ed._load_module_overrides()
-        self.add(15)
+        self.add(192)
         module = self.round_trip()["modules"][2]
         self.assertEqual(module["color"], "Red")
         self.assertEqual(module["parameters_raw"], [16384])
@@ -188,10 +218,10 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(doc["modules"][2]["color"], "Blue")
         self.assertEqual(doc["modules"][1]["parameters_raw"], [16384])
         ed._load_module_overrides()
-        self.assertNotIn("zoib:15", ed.module_overrides)
+        self.assertNotIn("zoib:192", ed.module_overrides)
 
     def test_conditional_ports_and_wires(self):
-        for fid in [2, 4, 15]:
+        for fid in [2, 4, 192]:
             self.add(fid)
         ed = self.editor
         ed.selected_modules[2][1]["parameters_raw"][0] = 12345
@@ -216,7 +246,7 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(doc["modules"][2]["options_binary"][2], 1)
 
     def test_experimental_options_remap_conditional_output_and_undo(self):
-        self.add(15)
+        self.add(192)
         self.add(2)
         ed = self.editor
         ed.selected_modules[0][1]["parameters_raw"] = [23456, 45678]
@@ -236,7 +266,7 @@ class TestCustomEditing(unittest.TestCase):
         self.assertEqual(data["modules"][0]["parameters_raw"], [23456, 45678])
 
     def test_existing_instance_preserves_raw_values_and_star(self):
-        self.add(15)
+        self.add(192)
         module = self.editor.selected_modules[0][1]
         module["parameters_raw"] = [23456, 45678]
         module["starred_params"] = {"resonance [3]"}
@@ -259,9 +289,9 @@ class TestCustomEditing(unittest.TestCase):
         self.add(197)
         self.editor.add_selected_module()
         self.assertFalse(self.editor.selected_modules)
-        self.add(15)
+        self.add(192)
         module = self.editor.selected_modules[0][1]
         module["blocks"].pop("audio out [4]")
-        self.assertNotIn(15, matching_layouts(self.catalog, [module]))
+        self.assertNotIn(192, matching_layouts(self.catalog, [module]))
         self.catalog[2]["options"][0][1].reverse()
         self.assertNotIn(2, matching_layouts(self.catalog, []))

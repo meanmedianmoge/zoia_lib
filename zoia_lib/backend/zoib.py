@@ -312,12 +312,12 @@ def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3, ping=
         if result == NO_SERVICE:
             if monitor:
                 raise RuntimeError("ZoiB Monitor is unavailable. Check monitor.zpk on the SD card and reboot.")
-            raise RuntimeError("ZoiB PatchMid is unavailable. Load the Patch and PatchMid packages on ZOIA.")
+            raise RuntimeError("ZoiB PatchMid is unavailable. Load ZBase and PatchMid on ZOIA.")
         if result == BAD_VERSION:
             service = "Monitor" if monitor else "PatchMid"
             raise RuntimeError(
                 f"Incompatible {service} MIDI protocol. "
-                "Use matching Monitor, Patch and PatchMid packages from Getting Started."
+                "Use matching Monitor, ZBase and PatchMid packages from Getting Started."
             )
         if result == BUSY:
             raise DeviceBusy("ZOIA is busy. Return to the patch grid and try again.")
@@ -406,7 +406,7 @@ def read_metrics(connection, cancelled, query=None):
 
     with _monitor_session(connection, cancelled) as (sdk, session, check):
         if not hasattr(sdk, "zoib_metrics"):
-            raise RuntimeError("Package metrics require the updated ZoiB 2.5.1 desktop library.")
+            raise RuntimeError("Package metrics require the ZoiB 2.6.0 desktop library.")
         pattern = query.encode("ascii") if query else None
         check(sdk.zoib_metrics(session, pattern, visit, None), "Reading package metrics")
     return rows

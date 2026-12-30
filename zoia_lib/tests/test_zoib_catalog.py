@@ -83,28 +83,28 @@ class TestDeviceCatalog(unittest.TestCase):
 
     def test_reused_id_warns_even_when_jacks_match(self):
         self.raw = bytearray(self.raw)
-        self.raw[63] = 15
+        self.raw[63] = 192
         options = list(self.raw[56:64])
         blocks = {"Resonance [3]": {"position": 3, "type": "cv_in", "isParam": True}}
-        catalog = {15: {"name": "Fake Slope", "options": []}}
+        catalog = {192: {"name": "Fake Slope", "options": []}}
         with patch.object(zoib, "_custom_catalog", return_value=catalog), \
-             patch.object(zoib, "_custom_jacks", return_value={(0, 5): (15, options, blocks)}):
+             patch.object(zoib, "_custom_jacks", return_value={(0, 5): (192, options, blocks)}):
             doc = self.read()
             self.assertIn("Fake Slope", doc["zoib_warning"])
-            self.assertIn("ID 15", doc["zoib_warning"])
+            self.assertIn("ID 192", doc["zoib_warning"])
             self.assertIn("Slope Filter", doc["zoib_warning"])
             self.assertIn("silently drop connections to missing outputs", doc["zoib_warning"])
             self.assertEqual(doc["modules"][0]["type"], "Fake Slope")
             self.assertTrue(doc["modules"][0]["zoib_jacks"])
             self.assertNotIn("zoib_placeholder", doc["modules"][0])
-            catalog[15]["name"] = "Slope Filter"
+            catalog[192]["name"] = "Slope Filter"
             self.assertNotIn("zoib_warning", self.read())
 
     def test_module_warning_survives_rejected_graph(self):
         # libzoib can reject a retained CV-to-audio cable before returning any jacks.
         self.raw = bytearray(self.raw)
-        self.raw[63] = 15
-        catalog = {15: {"name": "CV Slope", "options": []}}
+        self.raw[63] = 192
+        catalog = {192: {"name": "CV Slope", "options": []}}
         with patch.object(zoib, "_custom_catalog", return_value=catalog), \
              patch.object(zoib, "_custom_jacks", side_effect=RuntimeError("Invalid graph")):
             doc = self.read()
@@ -120,7 +120,7 @@ class TestDeviceCatalog(unittest.TestCase):
 
     def test_unused_conflicting_id_does_not_warn(self):
         with patch.object(zoib, "_custom_catalog", return_value={
-            15: {"name": "Fake Slope", "options": []}, 42: {"name": "Example", "options": []},
+            192: {"name": "Fake Slope", "options": []}, 42: {"name": "Example", "options": []},
         }):
             self.assertNotIn("zoib_warning", self.read())
 

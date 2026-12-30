@@ -32,7 +32,9 @@ from zoia_lib.backend.zoib import (
     DeviceBusy, PatchSendError, ZoibMeter, read_active_status, read_device_info, read_editor_patch, read_metrics,
     send_patch,
 )
-from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION, module_conflicts, package_detail
+from zoia_lib.backend.zoib_release import (
+    REQUIRED_PACKAGES, RUNTIME_CHECKSUM, VERSION as ZOIB_VERSION, module_conflicts, package_detail,
+)
 from zoia_lib.interface.ZOIALibrarian_guide import LiveEditorGuide
 from zoia_lib.interface.ZOIALibrarian_packages import ExtrasDialog
 
@@ -625,7 +627,8 @@ class LiveEditorTab(QWidget):
             return
         if not info.different:
             self.awaiting_reboot = False
-        build = f"matches {ZOIB_VERSION}" if info.known_build else "unverified"
+        matches = info.known_build and info.runtime_checksum == RUNTIME_CHECKSUM
+        build = f"matches {ZOIB_VERSION}" if matches else "unverified"
         self.firmware.setText(f"ZOIA {info.firmware} · ZoiB build {info.build_id[:8]} ({build})")
         self.firmware.setToolTip(f"Build ID: {info.build_id}\nRuntime checksum: {info.runtime_checksum:08x}")
         required = [name for name in REQUIRED_PACKAGES if name in info.packages]
@@ -651,7 +654,7 @@ class LiveEditorTab(QWidget):
             elif info.missing or info.different:
                 messages.append(zoib_packages.unavailable_reason(info) or "Use Install Required to repair over MIDI.")
             elif info.known_build and not info.inventory_error and zoib_packages.unavailable_reason(info):
-                messages.append("The running bootloader differs. Check boot.zbx in Getting Started.")
+                messages.append(zoib_packages.unavailable_reason(info))
         if error:
             messages.append(error)
         elif info is not None and not info.missing:

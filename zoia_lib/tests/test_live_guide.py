@@ -44,14 +44,14 @@ class TestRelease(unittest.TestCase):
         self.assertEqual((second.parent / f"{release.ARCHIVE}.zip").read_bytes(), self.data)
         self.assertEqual(
             {p.relative_to(second).as_posix() for p in second.rglob("*") if p.is_file()},
-            {*release.SD_FILES, "zoib/monitor.zpk", "zoib/zbase.zpk", "zoib/patch.zpk", "zoib/patchmid.zpk",
+            {*release.SD_FILES, "zoib/monitor.zpk", "zoib/zbase.zpk", "zoib/patchmid.zpk",
              "zoib/panel.zpk", "zoib/sdmidi.zpk"},
         )
         optional = second.parent / "optional"
         self.assertEqual(
             {p.relative_to(optional).as_posix() for p in optional.rglob("*.zpk")},
             {"modules/repitch.zpk", "modules/sync_lfo.zpk", "modules/transprt.zpk", "modules/slope.zpk",
-             "modules/iq.zpk", "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
+             "modules/iq.zpk", "modules/syncgate.zpk", "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
         )
         self.assertEqual((second / "zoib/patchmid.zpk").read_bytes(), b"patchmid.zpk")
 
@@ -137,8 +137,8 @@ class TestLiveGuide(unittest.TestCase):
                 self.assertEqual(self.guide.steps.currentIndex(), 1)
                 self.assertFalse(self.guide.open_zip.isVisible())
                 self.assertIn("Getting Started", self.tab.package_source())
-                _, packages = zoib_packages._release_files(self.guide.archive, ["PATCH", "PATCHMID"])
-                self.assertEqual(packages, {"PATCH": b"patch.zpk", "PATCHMID": b"patchmid.zpk"})
+                _, packages = zoib_packages._release_files(self.guide.archive, ["ZBASE", "PATCHMID", "SYNCGATE"])
+                self.assertEqual(packages, {"ZBASE": b"zbase.zpk", "PATCHMID": b"patchmid.zpk", "SYNCGATE": b"syncgate.zpk"})
 
     def test_download_with_local_reply_verifies_before_advancing(self):
         data = sample_zip()

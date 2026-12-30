@@ -198,9 +198,14 @@ class PatchEncoder(Patch):
         # then looping over them and pulling out the names
         pages_array = bytearray()
         pages_count = pch.get("pages_count", pch["meta"]["n_pages"])
-        pages_count_array = self.encode_value(pages_count, 4)
-        pages_array.extend(pages_count_array)
-        for page in pch["pages"][:pages_count]:
+        pages = pch["pages"][:pages_count]
+        # The device can omit trailing unnamed pages. Keep explicit blank
+        # records and extend the table when a previously unnamed page is named.
+        stored_count = pch.get("page_name_count", len(pages))
+        while pages and len(pages) > stored_count and not pages[-1]:
+            pages = pages[:-1]
+        pages_array.extend(self.encode_value(len(pages), 4))
+        for page in pages:
             page_array = self.encode_text(page, 16, terminate=terminate_names)
             pages_array.extend(page_array)
 

@@ -20,7 +20,7 @@
 #define ZSD_NAME_SIZE 13u              /* 12 wire bytes plus local NUL */
 #define ZSD_MAX_SIZE (16u * 1024u * 1024u)
 
-/* OPEN_*, LIST, CLOSE, READ, COMMIT and their STATUS replies use
+/* OPEN_*, LIST, CLOSE, READ, COMMIT, REMOVE and their STATUS replies use
  * [DONE][result...] or [PENDING][ticket:u32]. Only matching STATUS advances
  * pending work. Tickets are nonzero and stable across polls. A completed
  * OPEN/READ uses its pending ticket as fd/transfer ID; READ at EOF returns
@@ -40,6 +40,7 @@ enum zsd_op {
     ZSD_COMMIT      = 10, /* transfer:u32 -> committed raw len:u16 */
     ZSD_STATUS      = 11, /* ticket:u32 -> pending or completed operation result */
     ZSD_OPEN_W      = 12, /* as OPEN_R; create or truncate */
+    ZSD_REMOVE      = 13, /* name bytes -> empty result; requires no open fd */
 };
 
 /* A strict subset of ASCII 8.3, no FAT alias/escape/wildcard spellings.

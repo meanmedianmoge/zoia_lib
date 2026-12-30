@@ -100,7 +100,7 @@ class TestPackages(unittest.TestCase):
         self.assertFalse(self.loads)
 
     def test_pedal_extras_can_load_without_patch_services_or_card(self):
-        del self.info.packages["PATCH"]
+        del self.info.packages["PATCHMID"]
         self.install(False, ("NAM", "CONV"), pedal=True)
         self.assertEqual(self.loads, ["NAM", "CONV"])
         self.sdk.zoib_sd_create.assert_not_called()
@@ -115,22 +115,30 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(self.writes, ["SLOPE.ZPK"])
         self.assertEqual(next(self.root.rglob("SLOPE.ZPK")).read_bytes(), b"prior")
 
+    def test_standalone_patch_blocks_combined_service_before_writing(self):
+        self.card["PATCH.ZPK"] = b"standalone"
+        del self.card["PATCHMID.ZPK"]
+        with self.assertRaisesRegex(RuntimeError, "standalone PATCH"):
+            self.install()
+        self.assertFalse(self.writes)
+        self.assertEqual(self.card["PATCH.ZPK"], b"standalone")
+
     def test_required_services_load_once_and_persist_on_card(self):
-        for name in ("PATCH", "PATCHMID", "PANEL", "SDMIDI"):
+        for name in ("PATCHMID", "PANEL", "SDMIDI"):
             del self.card[name + ".ZPK"]
             del self.info.packages[name]
         self.assertIn("verified", self.install())
-        self.assertEqual(self.loads, ["SDMIDI", "PATCH", "PATCHMID", "PANEL"])
-        self.assertEqual(self.writes, ["PATCH.ZPK", "PATCHMID.ZPK", "PANEL.ZPK", "SDMIDI.ZPK"])
-        self.assertEqual(self.sdk.zoib_sd_get.call_count, 11)
+        self.assertEqual(self.loads, ["SDMIDI", "PATCHMID", "PANEL"])
+        self.assertEqual(self.writes, ["PATCHMID.ZPK", "PANEL.ZPK", "SDMIDI.ZPK"])
+        self.assertEqual(self.sdk.zoib_sd_get.call_count, 10)
         self.sdk.zoib_sd_destroy.assert_called_once()
         self.assertFalse(list(self.root.iterdir()))
 
     def test_temporary_install_in_dependency_order_never_touches_sd(self):
-        for name in ("ZBASE", "PATCH", "PATCHMID", "PANEL", "SDMIDI"):
+        for name in ("ZBASE", "PATCHMID", "PANEL", "SDMIDI"):
             del self.info.packages[name]
         self.assertIn("until reboot", self.install(False))
-        self.assertEqual(self.loads, ["ZBASE", "PATCH", "PATCHMID", "PANEL", "SDMIDI"])
+        self.assertEqual(self.loads, ["ZBASE", "PATCHMID", "PANEL", "SDMIDI"])
         self.sdk.zoib_sd_create.assert_not_called()
 
     def test_back_up_and_stage_different_package_for_reboot(self):
@@ -146,7 +154,7 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(len(self.writes), 1)
 
     def test_failed_backup_stops_before_any_write(self):
-        del self.card["PATCH.ZPK"]
+        del self.card["PANEL.ZPK"]
         self.card["PATCHMID.ZPK"] = b"custom"
         with patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
@@ -157,17 +165,17 @@ class TestPackages(unittest.TestCase):
     def test_bad_readback_or_timeout_stops_before_next_write(self):
         for timeout in (False, True):
             with self.subTest(timeout=timeout):
-                self.card.update({"PATCH.ZPK": b"old", "PATCHMID.ZPK": b"old"})
+                self.card.update({"PANEL.ZPK": b"old", "PATCHMID.ZPK": b"old"})
                 def broken_write(*args):
                     self.write(*args)
-                    self.card["PATCH.ZPK"] = b"partial"
+                    self.card["PATCHMID.ZPK"] = b"partial"
                     return zoib.TIMEOUT if timeout else zoib.OK
 
                 self.writes.clear()
                 self.sdk.zoib_sd_put.side_effect = broken_write
-                with self.assertRaisesRegex(RuntimeError, "PATCH.ZPK may be incomplete.*Backups"):
+                with self.assertRaisesRegex(RuntimeError, "PATCHMID.ZPK may be incomplete.*Backups"):
                     self.install()
-                self.assertEqual(self.writes, ["PATCH.ZPK"])
+                self.assertEqual(self.writes, ["PATCHMID.ZPK"])
 
     def test_bad_boot_or_unavailable_sd_never_writes(self):
         self.card["BOOT.ZBX"] = b"other"
@@ -201,7 +209,7 @@ class TestReleaseSource(unittest.TestCase):
             path = Path(folder) / "release.zip"
             path.write_bytes(b"incorrect")
             with self.assertRaisesRegex(ValueError, "checksum"):
-                installer._release_files(path, {"PATCH"})
+                installer._release_files(path, {"PATCHMID"})
 
     @patch.object(installer.requests, "get")
     def test_download_is_bounded_and_verified(self, get):
@@ -209,5 +217,5 @@ class TestReleaseSource(unittest.TestCase):
         for data, reason in ((b"corrupt", "checksum"), (bytes(installer.MAX_ARCHIVE + 1), "size")):
             stream.iter_content.return_value = [data]
             with self.assertRaisesRegex(ValueError, reason):
-                installer._release_files(None, {"PATCH"})
+                installer._release_files(None, {"PATCHMID"})
         self.assertEqual(get.call_args.args, (release.DOWNLOAD_URL,))

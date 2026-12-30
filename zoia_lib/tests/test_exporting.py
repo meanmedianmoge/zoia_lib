@@ -83,7 +83,7 @@ class TestCustomSDExport(unittest.TestCase):
         self.stock = Path(__file__).with_name("sample_files").joinpath("input_test.bin").read_bytes()
         (self.local / "123.bin").write_bytes(self.stock)
         self.image = bytearray(struct.pack("<I16sI", 0, b"Mixed", 3))
-        for index, (kind, fid) in enumerate(((1, 0), (250, 15), (250, 15))):
+        for index, (kind, fid) in enumerate(((1, 0), (250, 192), (250, 192))):
             self.image.extend(struct.pack("<8I8B2I16s", 16, kind, 0, 0, 1, index * 5,
                                           2, 0, 0, 1, 1, 0, 0, 0, 0, fid, 12345, 65535, b""))
         self.image.extend(struct.pack("<II16s4I", 0, 1, b"Page 1", 0, 1, 1, 1))
@@ -142,12 +142,13 @@ class TestCustomSDExport(unittest.TestCase):
         (folder / "boot.zbx").touch()
         module = folder / "slope.zpk"
         module.write_bytes(b"other build")
-        issues = check_module_files(self.card, {15, 255})
+        issues = check_module_files(self.card, {192, 255})
         self.assertIn("Missing from /ZOIB: ZBASE.ZPK", issues)
         self.assertTrue(any("Different" in issue and "SLOPE.ZPK" in issue for issue in issues))
+        self.assertTrue(any("Different" in issue and "BOOT.ZBX" in issue for issue in issues))
         self.assertTrue(any("Unknown" in issue for issue in issues))
         module.unlink()
-        self.assertIn("Missing from /ZOIB: SLOPE.ZPK, ZBASE.ZPK", check_module_files(self.card, {15}))
+        self.assertIn("Missing from /ZOIB: SLOPE.ZPK, ZBASE.ZPK", check_module_files(self.card, {192}))
 
     def test_only_module_headers_define_dependencies(self):
         image = self.image.copy()
@@ -163,11 +164,11 @@ class TestCustomSDExport(unittest.TestCase):
 
     def test_duplicate_sd_claims_are_scoped_to_the_patch_and_valid_file_names(self):
         def module(name, fid):
-            # Minimal ZPK v3 with one import, TEXT and DATA, and one fixup.
-            data = bytearray(80 + 12 + 3 * 12 + 32 + 128)
-            struct.pack_into("<4I16s4I8sI2H8s", data, 0, 0x024B505A, 3, len(data), 160,
+            # Minimal ZPK v4 with one import, TEXT and DATA, and one fixup.
+            data = bytearray(88 + 12 + 3 * 12 + 32 + 128)
+            struct.pack_into("<4I16s4I8sI2H8s", data, 0, 0x024B505A, 4, len(data), 160,
                              bytes.fromhex(BUILD_ID), 0, 2, 1, 0, name, 3, 0, 1, b"module")
-            struct.pack_into("<8sHH6I", data, 80, b"ZMOD", 2, 9, 1, 0, 32, 2, 32, 128)
+            struct.pack_into("<8sHH6I", data, 88, b"ZMOD", 2, 9, 1, 0, 32, 2, 32, 128)
             data[-128] = 250
             struct.pack_into("<II", data, len(data) - 128 + 0x5C, 0x444F4D5A, fid)
             struct.pack_into("<I", data, 32, adler32(data[36:], adler32(data[:32])))
@@ -175,20 +176,27 @@ class TestCustomSDExport(unittest.TestCase):
 
         folder = self.card / "zoib"
         folder.mkdir()
-        (folder / "slope.zpk").write_bytes(module(b"SLOPE", 15))
-        (folder / "copy.zpk").write_bytes(module(b"SLOPE", 15))
+        (folder / "slope.zpk").write_bytes(module(b"SLOPE", 192))
+        (folder / "copy.zpk").write_bytes(module(b"SLOPE", 192))
         (folder / "other.zpk").write_bytes(module(b"OTHER", 2))
         fake = folder / "fakeslp.zpk"
-        fake.write_bytes(module(b"FAKESLP", 15))
-        issues = check_module_files(self.card, {15})
+        fake.write_bytes(module(b"FAKESLP", 192))
+        issues = check_module_files(self.card, {192})
         collisions = [issue for issue in issues if "claim ID" in issue]
         self.assertEqual(len(collisions), 1)
-        self.assertIn("ID 15: FAKESLP.ZPK, SLOPE.ZPK", collisions[0])
+        self.assertIn("ID 192: FAKESLP.ZPK, SLOPE.ZPK", collisions[0])
         self.assertNotIn("COPY.ZPK", collisions[0])
         self.assertNotIn("OTHER.ZPK", collisions[0])
         self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {2})))
-        fake.write_bytes(fake.read_bytes()[:-1])
-        self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {15})))
+        valid = fake.read_bytes()
+        for pos, value in ((4, 3), (56, 4), (80, 4), (84, 1000)):
+            invalid = bytearray(valid)
+            struct.pack_into("<I", invalid, pos, value)
+            struct.pack_into("<I", invalid, 32, adler32(invalid[36:], adler32(invalid[:32])))
+            fake.write_bytes(invalid)
+            self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {192})))
+        fake.write_bytes(valid[:-1])
+        self.assertFalse(any("claim ID" in s for s in check_module_files(self.card, {192})))
 
 
 class TestStockStateExport(unittest.TestCase):

@@ -12,17 +12,18 @@ from zlib import adler32, crc32
 
 
 PROJECT = "https://github.com/meanmedianmoge/ZoiB"
-VERSION = "2.5.1"
+VERSION = "2.6.0"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "b231a19846a0a36db6688a80b14b425d3c7bdd7ebf522a26d1dd97e08a59cda4"
+RELEASE_SHA256 = "f15b50ec91f5d97ff4533a34d37dc101808a82b0023417c42de24ed73f0be1e5"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,
 # not a release tag. These come from boot.zbx and the verified ZIP above.
 BUILD_ID = "7517481241a3d3289c4c6cd22cea0526"
 # Adler-32 through the start of the mutable data section in this boot.zbx.
-RUNTIME_CHECKSUM = 0x64C0848C
+RUNTIME_CHECKSUM = 0x31A25AED
+BOOT_CRC = 0xCFB641F4
 
 
 @dataclass(frozen=True)
@@ -41,28 +42,29 @@ MODULE = "modules"
 PEDAL = "pedal-only"
 SYSTEM = "system"
 PACKAGES = {
-    "ZBASE": Package("ZBase", 0x258399F8, REQUIRED, "Module and SD services", "sdcard/zoib"),
-    "MONITOR": Package("Monitor", 0x81CF7B72, REQUIRED, "MIDI communication", "sdcard/zoib"),
-    "PATCH": Package("Patch", 0xBCFB888D, REQUIRED, "Live patch editing"),
-    "PATCHMID": Package("PatchMid", 0xE9394716, REQUIRED, "Quick refresh and patch transfers over MIDI"),
-    "PANEL": Package("Panel", 0xF327D6BD, REQUIRED, "Front panel control over MIDI · Preview"),
-    "SDMIDI": Package("SdMIDI", 0x58DE00C5, REQUIRED, "SD file transfers over MIDI · Preview"),
-    "REPITCH": Package("Repitch", 0x5AAD615C, MODULE, "Pitch shifter", "sdcard/zoib"),
-    "TRANSPRT": Package("Transport", 0xC816B157, MODULE, "Tempo and transport master", "sdcard/zoib"),
-    "SYNC_LFO": Package("Sync LFO", 0x37543EE9, MODULE, "Modulation synced to Transport", "sdcard/zoib"),
-    "SLOPE": Package("Slope Filter", 0x1C0B9E09, MODULE, "Low-pass or high-pass filter · Preview"),
-    "IQ": Package("I/Q", 0xCAE93B6C, MODULE, "90° phase splitter · Experimental"),
+    "ZBASE": Package("ZBase", 0xDF55F564, REQUIRED, "Module and SD services", "sdcard/zoib"),
+    "MONITOR": Package("Monitor", 0x202F7A88, REQUIRED, "MIDI communication", "sdcard/zoib"),
+    "PATCHMID": Package("PatchMid", 0x00B0A644, REQUIRED, "Live editing, quick refresh and patch transfers over MIDI"),
+    "PANEL": Package("Panel", 0x79DA134B, REQUIRED, "Front panel control over MIDI · Preview"),
+    "SDMIDI": Package("SdMIDI", 0x76110DEB, REQUIRED, "SD file transfers over MIDI · Preview"),
+    "REPITCH": Package("Repitch", 0x5607B98E, MODULE, "Pitch shifter", "sdcard/zoib"),
+    "TRANSPRT": Package("Transport", 0x0A323B84, MODULE, "Tempo and transport master", "sdcard/zoib"),
+    "SYNC_LFO": Package("Sync LFO", 0x5E789A45, MODULE, "Modulation synced to Transport", "sdcard/zoib"),
+    "SYNCGATE": Package("Sync Gate", 0x0F6B9EBD, MODULE, "Quantized gates synced to Transport · Experimental"),
+    "SLOPE": Package("Slope Filter", 0x0FF0B7B9, MODULE, "Low-pass or high-pass filter · Preview"),
+    "IQ": Package("I/Q", 0x7994AF8B, MODULE, "90° phase splitter · Experimental"),
     # System experiments, pinned for identification only. Installation is manual.
-    "POWF": Package("POWF", 0x53F1BF5E, SYSTEM, "Experimental power function cache"),
-    "SRAM": Package("SRAM", 0xA824C1C4, SYSTEM, "Experimental fast memory"),
-    "NAM": Package("NAM", 0x44BE28E2, PEDAL, "Needs a separate .ZNA model · Preview"),
-    "CONV": Package("IR Room", 0x73D8821B, PEDAL, "Needs a compiled .ZIR impulse response · Experimental"),
+    "UNITY": Package("Unity", 0xD998E30C, SYSTEM, "Experimental unity-gain mixer shortcut"),
+    "POWF": Package("POWF", 0x9BAA098E, SYSTEM, "Experimental power function cache"),
+    "SRAM": Package("SRAM", 0x60A1DED8, SYSTEM, "Experimental fast memory"),
+    "NAM": Package("NAM", 0x411D25BD, PEDAL, "Needs a separate .ZNA model · Preview"),
+    "CONV": Package("IR Room", 0xF26930E2, PEDAL, "Needs a compiled .ZIR impulse response · Experimental"),
 }
 REQUIRED_PACKAGES = {name: pkg.crc for name, pkg in PACKAGES.items() if pkg.group == REQUIRED}
 EXTRAS = {name: pkg for name, pkg in PACKAGES.items() if pkg.group in (MODULE, PEDAL)}
 SD_FILES = (FIRMWARE, "zoib/boot.zbx")
 # A native patch stores function IDs, without package names or checksums.
-MODULE_PACKAGES = {2: "REPITCH", 3: "TRANSPRT", 4: "SYNC_LFO", 9: "CONV", 14: "NAM", 15: "SLOPE", 17: "IQ"}
+MODULE_PACKAGES = {2: "REPITCH", 3: "TRANSPRT", 4: "SYNC_LFO", 9: "CONV", 14: "NAM", 15: "IQ", 16: "SYNCGATE", 192: "SLOPE"}
 MODULE_RECOVERY = (
     "Restore the missing .zpk files in /ZOIB/ on the SD card. Reboot with the card inserted "
     "or choose “Load modules from SD” in the ZoiB picker. Then reload the original patch."
@@ -100,32 +102,43 @@ def module_conflicts(ids, catalog):
     )
 
 
-# ZoiB ZPK v3. Read the function ID from the first DATA descriptor
+# ZoiB ZPK v4. Read the function ID from the first DATA descriptor
 # without loading code or following package pointers.
 _ZPK_HEADER = Struct("<4I16s4I8sI2H")
+_ZPK_CONTRACT = Struct("<8s4I")  # kind, init, retire, metric offset and count
 _ZPK_BLOCK = Struct("<3I")
 _ZPK_LIMIT = 1024 * 1024
 
 
 def _card_module_id(filename, data):
     """Identify module claims for this build. This is not a boot simulation."""
-    if not 80 <= len(data) <= _ZPK_LIMIT:
+    header_size = _ZPK_HEADER.size + _ZPK_CONTRACT.size
+    if not header_size <= len(data) <= _ZPK_LIMIT:
         return None
     magic, version, size, loaded, build, checksum, blocks, fixes, hooks, name, abi, provides, requires = (
         _ZPK_HEADER.unpack_from(data)
     )
-    if (magic != 0x024B505A or version != 3 or abi != 3 or build.hex() != BUILD_ID
+    kind, _, _, metrics, count = _ZPK_CONTRACT.unpack_from(data, _ZPK_HEADER.size)
+    if (magic != 0x024B505A or version != 4 or abi != 3 or build.hex() != BUILD_ID
             or size != len(data) or not 0 < loaded <= _ZPK_LIMIT
             or name.rstrip(b"\0") + b".ZPK" != filename.encode("utf-8")
-            or data[64:72] != b"module\0\0" or provides or hooks or blocks != 2):
+            or kind != b"module\0\0" or provides or hooks or blocks != 2):
         return None
-    records = 80 + 12 * requires
+    records = header_size + 12 * requires
     body = records + _ZPK_BLOCK.size * (blocks + fixes)
     if body > size or adler32(data[36:], adler32(data[:32])) != checksum:
         return None
+    text_kind, start, text_size = _ZPK_BLOCK.unpack_from(data, records)
     kind, offset, length = _ZPK_BLOCK.unpack_from(data, records + _ZPK_BLOCK.size)
     desc = body + offset
-    if kind != 2 or length < 128 or offset + length > loaded or desc + 128 > size:
+    if (text_kind != 1 or start or not 0 < text_size <= offset or offset % 32
+            or kind != 2 or length < 128 or offset + length > loaded
+            or desc + 128 > size or size > body + loaded):
+        return None
+    if count:
+        if metrics % 4 or metrics < offset or metrics + 16 * count > min(offset + length, size - body):
+            return None
+    elif metrics:
         return None
     # The 5.41 vendor descriptor is 0x5c bytes, followed by ZMOD magic and FID.
     marker, fid = unpack_from("<II", data, desc + 0x5C)
@@ -144,6 +157,11 @@ def check_module_files(root, ids):
         required = {f"{pkg}.ZPK": PACKAGES[pkg].crc for pkg in packages}
         missing.extend(sorted(required.keys() - files.keys()))
         different = []
+        if "BOOT.ZBX" in files:
+            with files["BOOT.ZBX"].open("rb") as stream:
+                loader = stream.read(_ZPK_LIMIT + 1)
+            if len(loader) > _ZPK_LIMIT or crc32(loader) != BOOT_CRC:
+                different.append("BOOT.ZBX")
         claims = {}
         for name in sorted(files):
             if not name.endswith(".ZPK") or len(name) > 12 or name.startswith("."):

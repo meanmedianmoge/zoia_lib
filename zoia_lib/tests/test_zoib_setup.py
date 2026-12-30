@@ -62,14 +62,14 @@ class TestMonitor(unittest.TestCase):
 
     def test_inventory_is_independent_of_patch_service(self):
         self.packages.pop("PATCHMID")
-        self.packages["PATCH"] ^= 1
+        self.packages["PANEL"] ^= 1
         info = zoib.read_device_info(Mock(), Event())
         self.assertTrue(info.known_build)
         self.assertEqual(info.firmware, "5.41")
         self.assertEqual(info.runtime_checksum, 0xABCDEF01)
         self.assertEqual(info.packages, self.packages)
         self.assertEqual(info.missing, ["PATCHMID"])
-        self.assertEqual(info.different, ["PATCH"])
+        self.assertEqual(info.different, ["PANEL"])
         self.sdk.zoib_patch_create.assert_not_called()
         self.sdk.zoib_destroy.assert_called_once()
 
@@ -245,7 +245,7 @@ class TestSetupPanel(unittest.TestCase):
         self.finish()
         self.assertTrue(self.slot.call_args.kwargs["probe"])
         self.assertIn("Quick refresh", self.tab.auto_refresh.text())
-        self.assertIn("Ready. Required packages match ZoiB 2.5.1", self.tab.setup_status.text())
+        self.assertIn(f"Ready. Required packages match ZoiB {release.VERSION}", self.tab.setup_status.text())
         self.assertTrue(self.tab.slot_timer.isActive())
         self.tab.slot_timer.timeout.emit()
         self.finish()
@@ -262,15 +262,29 @@ class TestSetupPanel(unittest.TestCase):
         self.assertFalse(self.tab.slot_timer.isActive())
         self.assertNotIn("Quick", self.tab.auto_refresh.text())
 
-    def test_original_251_needs_only_patch_service_update(self):
-        self.info.packages.update(PATCH=0x1ADE0409, PATCHMID=0xE9394716)
-        self.assertEqual(self.info.different, ["PATCH"])
-
-    def test_250_upgrade_changes_only_patch_services(self):
-        self.info.packages.update(PATCH=0xAA36FF51, PATCHMID=0x706131FE)
+    def test_251_requires_loader_upgrade_before_midi_installs(self):
+        old = dict(ZBASE=0x258399F8, MONITOR=0x81CF7B72, PATCH=0xBCFB888D,
+                   PATCHMID=0xE9394716, PANEL=0xF327D6BD, SDMIDI=0x58DE00C5)
+        self.read_info.return_value = zoib.DeviceInfo("5.41", release.BUILD_ID, 0x64C0848C, old)
         self.tab.connect_button.click()
         self.finish()
-        self.assertEqual(self.info.different, ["PATCH", "PATCHMID"])
+        self.assertEqual(set(self.read_info.return_value.different), set(old) - {"PATCH"})
+        self.assertIn("boot.zbx", self.tab.setup_status.text())
+        self.assertNotIn("matches 2.6.0", self.tab.firmware.text())
+        self.assertFalse(self.tab.install_button.isEnabled())
+
+    def test_standalone_patch_requires_removal(self):
+        self.info.packages["PATCH"] = 0x5E057084
+        self.tab.connect_button.click()
+        self.finish()
+        self.assertIn("standalone PATCH.ZPK", self.tab.setup_status.text())
+        self.assertFalse(self.tab.install_button.isEnabled())
+
+    def test_matching_loader_can_repair_mismatched_patch_services(self):
+        self.info.packages.update(PATCHMID=0x706131FE)
+        self.tab.connect_button.click()
+        self.finish()
+        self.assertEqual(self.info.different, ["PATCHMID"])
         self.assertIn("Install Required", self.tab.setup_status.text())
         self.assertNotIn("Quick refresh", self.tab.auto_refresh.text())
         self.assertFalse(self.tab.auto_refresh.isChecked())
@@ -319,7 +333,7 @@ class TestSetupPanel(unittest.TestCase):
         self.assertTrue(self.tab.install_button.isEnabled())
         self.slot.assert_not_called()
         self.read_info.return_value = zoib.DeviceInfo(
-            "5.42", "ab" * 16, 2, dict(release.REQUIRED_PACKAGES, PATCH=123)
+            "5.42", "ab" * 16, 2, dict(release.REQUIRED_PACKAGES, PATCHMID=123)
         )
         self.tab.recheck.click()
         self.finish()
@@ -424,16 +438,17 @@ class TestSetupPanel(unittest.TestCase):
         self.assertEqual(self.tab.active_extras.text(), "—")
 
     def test_system_packages_are_identified_but_installed_manually(self):
-        self.info.packages.update(POWF=release.PACKAGES["POWF"].crc, SRAM=0)
+        self.info.packages.update(POWF=release.PACKAGES["POWF"].crc, SRAM=0, UNITY=0)
         self.tab._show_device_info(self.info)
         self.tab._show_setup_status("")
         self.assertIn("Ready", self.tab.setup_status.text())
         details = self.tab.active_extras.toolTip().splitlines()
         self.assertTrue(any("POWF" in line and "matches ZoiB" in line for line in details))
         self.assertTrue(any("SRAM" in line and "differs from ZoiB" in line for line in details))
+        self.assertTrue(any("UNITY" in line and "differs from ZoiB" in line for line in details))
         dialog = midi.ExtrasDialog(self.tab, self.info)
         self.addCleanup(dialog.close)
-        for name in ("POWF", "SRAM"):
+        for name in ("POWF", "SRAM", "UNITY"):
             self.assertNotIn(name, dialog.choices)
             self.assertNotIn(name, release.REQUIRED_PACKAGES)
             request = midi.zoib_packages.PackageInstall(self.info, None, extras=(name,))

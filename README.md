@@ -172,30 +172,27 @@ ZoiB 2.5.0, **Auto-refresh** scans the whole patch and starts off. Use
 **Read Slot and DSP** for a single reading. Turn off polling if you hear
 clicks. The grid meter and latest audio block can both miss brief spikes.
 
-**ZoiB 2.5.1** keeps audio interrupts enabled while gathering cables for
-edit checks. It verifies and applies knob and cable gain changes in one
-MIDI round trip. Librarian still checks the active patch before writing.
+**ZoiB 2.6.0 uses ZPK v4.** Open **Getting Started** in **Live Editor**
+to download the release or select `zoib-v2.6.0.zip` with **Open ZIP…**.
+To upgrade from 2.5.1, save edits and switch to a patch without custom
+modules. Power off and back up the card. Move older .zpk files out of
+`/ZOIB/` and copy the prepared `sdcard/zoib/` contents together, including
+`boot.zbx` and all five required packages. Restore optional modules from
+matching v4 builds. Keep your patches, assets and settings. The resident
+firmware is unchanged. Reboot and click **Check Again**. MIDI package
+installation requires the matching loader.
 
-To update from 2.5.0 or the original 2.5.1 build, choose **Getting Started** in **Live Editor**.
-Download the release or choose **Open ZIP…** to use a local copy of
-`zoib-v2.5.1.zip`. Then choose **Install Required… → Install on SD**.
-For a manual update, save edits, power off and back up the card. Copy the
-six required `.zpk` files from the guide’s prepared `sdcard/zoib/` folder
-to `/ZOIB/`. This includes the ZBase patch recall fix. Reboot and click
-**Check Again**. The bootloader and firmware image are unchanged.
+Live editing uses PatchMid. Remove any standalone `patch.zpk` before rebooting.
 
-The latest 2.5.1 ZIP updates the desktop tools. If you already have the
-POWF build, all 15 device packages, firmware and bootloader are unchanged.
 In **Live Editor**, click **Metrics…** to take a single
-[package snapshot](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/metrics.md).
+[package snapshot](https://github.com/meanmedianmoge/ZoiB/blob/2.6.0/doc/metrics.md).
 It shows POWF cache counts, SRAM usage, NAM and IR Room states, and IR Room
 peak render cycles when available. Module, page and cell numbers start at
 zero. Slot and DSP auto-refresh never requests these readings.
 
-The ZIP includes [POWF](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/powf.md),
-an experimental cache for repeated power calculations. If you already use
-the SRAM build, no required packages changed. POWF and
-[SRAM](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/sram.md)
+[UNITY](https://github.com/meanmedianmoge/ZoiB/blob/2.6.0/doc/packages/unity.md),
+[POWF](https://github.com/meanmedianmoge/ZoiB/blob/2.6.0/doc/packages/powf.md) and
+[SRAM](https://github.com/meanmedianmoge/ZoiB/blob/2.6.0/doc/packages/sram.md)
 are manual installs from `extras/` in the original ZIP. Read the precautions
 before testing. Hover over **Extras** in Live Editor to check active versions.
 
@@ -211,7 +208,7 @@ defaults unless you have saved an override or selected a supermodule.
 **Apply to ZOIA** sends the selected options in one edit. Extra
 jacks need space at the current position. Edit or remove panel modules offline.
 
-With the updated 2.5.1 PATCH service, you can browse the page and patch
+With the 2.6.0 PatchMid service, you can browse the page and patch
 lists while editing. Finish any open module option dialog on ZOIA first.
 If ZOIA accepts a module change while a menu stays open, Librarian keeps
 editing and retries the readback every 2.5 seconds when idle. Return to

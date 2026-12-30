@@ -202,6 +202,116 @@
     ]
   },
   "15": {
+    "defaults": [],
+    "jacks": [
+      {
+        "name": "in",
+        "type": "audio_in"
+      },
+      {
+        "name": "I",
+        "type": "audio_out"
+      },
+      {
+        "name": "Q",
+        "type": "audio_out"
+      }
+    ],
+    "name": "I/Q",
+    "options": []
+  },
+  "16": {
+    "defaults": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "jacks": [
+      {
+        "default": 0,
+        "name": "request",
+        "type": "cv_in"
+      },
+      {
+        "name": "gate",
+        "type": "cv_out"
+      },
+      {
+        "name": "start",
+        "type": "cv_out"
+      },
+      {
+        "name": "end",
+        "type": "cv_out"
+      }
+    ],
+    "name": "Sync Gate",
+    "options": [
+      [
+        "transport",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "quantize",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32",
+          "immediate"
+        ]
+      ],
+      [
+        "duration note",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32"
+        ]
+      ],
+      [
+        "duration count",
+        [
+          "unlimited",
+          "1",
+          "2",
+          "3",
+          "4",
+          "6",
+          "8",
+          "12",
+          "16",
+          "32"
+        ]
+      ]
+    ]
+  },
+  "192": {
     "defaults": [
       0,
       1,
@@ -263,23 +373,149 @@
       ]
     ]
   },
-  "17": {
-    "defaults": [],
+  "193": {
+    "defaults": [
+      0,
+      3,
+      0,
+      0,
+      0,
+      0
+    ],
     "jacks": [
       {
-        "name": "in",
+        "name": "audio in",
         "type": "audio_in"
       },
       {
-        "name": "I",
-        "type": "audio_out"
+        "name": "pitch 1",
+        "type": "cv_out"
       },
       {
-        "name": "Q",
-        "type": "audio_out"
+        "mask": 62,
+        "name": "pitch 2",
+        "type": "cv_out",
+        "when": 0
+      },
+      {
+        "mask": 60,
+        "name": "pitch 3",
+        "type": "cv_out",
+        "when": 0
+      },
+      {
+        "mask": 56,
+        "name": "pitch 4",
+        "type": "cv_out",
+        "when": 0
+      },
+      {
+        "mask": 48,
+        "name": "pitch 5",
+        "type": "cv_out",
+        "when": 0
+      },
+      {
+        "mask": 32,
+        "name": "pitch 6",
+        "type": "cv_out",
+        "when": 0
+      },
+      {
+        "mask": 126,
+        "name": "gate 1",
+        "type": "cv_out",
+        "when": 2
+      },
+      {
+        "mask": 124,
+        "name": "gate 2",
+        "type": "cv_out",
+        "when": 2
+      },
+      {
+        "mask": 120,
+        "name": "gate 3",
+        "type": "cv_out",
+        "when": 2
+      },
+      {
+        "mask": 112,
+        "name": "gate 4",
+        "type": "cv_out",
+        "when": 2
+      },
+      {
+        "mask": 96,
+        "name": "gate 5",
+        "type": "cv_out",
+        "when": 2
+      },
+      {
+        "mask": 64,
+        "name": "gate 6",
+        "type": "cv_out",
+        "when": 2
       }
     ],
-    "name": "I/Q",
-    "options": []
+    "name": "Poly Pitch",
+    "options": [
+      [
+        "polyphony",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ]
+      ],
+      [
+        "lowest freq",
+        [
+          "27.5 Hz",
+          "40 Hz",
+          "55 Hz",
+          "75 Hz",
+          "110 Hz",
+          "150 Hz"
+        ]
+      ],
+      [
+        "gate outputs",
+        [
+          "off",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ]
+      ],
+      [
+        "gate mode",
+        [
+          "gate",
+          "mute"
+        ]
+      ],
+      [
+        "resolution",
+        [
+          "Fast",
+          "Precise"
+        ]
+      ],
+      [
+        "detection",
+        [
+          "Fundamental",
+          "Direct",
+          "Phase"
+        ]
+      ]
+    ]
   }
 }

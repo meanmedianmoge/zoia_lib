@@ -1986,6 +1986,7 @@ class PatchBuilderEditor(QMainWindow):
             "connections": connections,
             "pages": pages,
             "pages_count": len(pages),
+            "page_name_count": (self.patch_dict or {}).get("page_name_count", len(pages)),
             "starred": starred,
             "meta": {
                 "name": patch_name,
@@ -2116,6 +2117,7 @@ class PatchBuilderEditor(QMainWindow):
             "version": config.get("version", default_version) if config else default_version,
             "page": config.get("page", 0) if config else 0,
             "position": config.get("position", [position]) if config else [position],
+            "header_color_id": config.get("header_color_id") if config else None,
             **({"panel_key": config["panel_key"]} if config and "panel_key" in config else {}),
             "color": config.get("color", "Blue") if config else "Blue",
             "options": config.get("options", {}) if config else {},
@@ -2992,9 +2994,9 @@ class PatchBuilderEditor(QMainWindow):
         if module_index < 0 or module_index >= len(self.selected_modules):
             return
         mod_id, config = self.selected_modules[module_index]
-        config["color"] = colors[index]
-        if config.get("mod_idx") == ZOIB_MODULE_ID:
+        if config.get("color") != colors[index]:
             config.pop("header_color_id", None)
+        config["color"] = colors[index]
         self._recalc_module_blocks_and_params(module_index)
         self._refresh_current_details()
         self._refresh_routing_view()
@@ -3011,6 +3013,8 @@ class PatchBuilderEditor(QMainWindow):
         defaults = self._default_module_config_base(mod_id)
         config["options"] = defaults.get("options", {})
         config["options_binary"] = defaults.get("options_binary", {})
+        if config.get("color") != defaults.get("color", "Blue"):
+            config.pop("header_color_id", None)
         config["color"] = defaults.get("color", "Blue")
         config["blocks"] = defaults.get("blocks", {})
         config["parameters"] = defaults.get("parameters", {})

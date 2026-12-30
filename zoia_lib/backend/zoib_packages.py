@@ -43,6 +43,8 @@ def unavailable_reason(info):
         return "MIDI installation needs a working Monitor and a complete package list."
     if not info.known_build or info.runtime_checksum != release.RUNTIME_CHECKSUM:
         return f"MIDI installation requires ZoiB {release.VERSION} firmware and boot.zbx. See Getting Started."
+    if "PATCH" in info.packages:
+        return "Back up and remove standalone PATCH.ZPK from /ZOIB/ and reboot before installing PatchMid."
     return ""
 
 
@@ -90,6 +92,9 @@ def _sync_card(sdk, sd, check, boot, packages, targets, root, progress):
     progress("Checking /ZOIB/BOOT.ZBX on the card…")
     if read("BOOT.ZBX") != boot:
         raise RuntimeError("Missing or different boot.zbx. Use Getting Started to update the card as a set.")
+
+    if "PATCHMID" in targets and read("PATCH.ZPK") is not None:
+        raise RuntimeError("Back up and remove standalone PATCH.ZPK from /ZOIB/ before installing PatchMid.")
 
     # A replace truncates immediately. Read and back up every changed file
     # before starting the first write, even if the device reports it inactive.

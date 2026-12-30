@@ -1,4 +1,4 @@
-/* ZPK v3: trusted relocatable packages for the 5.41 SD boot variant. */
+/* ZPK v4: trusted relocatable packages for the 5.41 SD boot variant. */
 #ifndef ZPK_H
 #define ZPK_H
 
@@ -6,16 +6,26 @@
 #include "zoib_result.h"
 
 #define ZPK_MAGIC       0x024b505a      /* 'ZPK', 0x02 */
-#define ZPK_VERSION     3
+#define ZPK_VERSION     4
 #define ZPK_INTERFACES_ABI 3
 #define ZPK_HOOK_SIZE   16
+/* Hook: site, guard, handler offset (literal for WORD), discriminator.
+ * Aligned TEXT offsets still denote ENTRY trampolines, NO_TRAMP a CALL.
+ * New forms use impossible trampoline offsets: old loaders reject them. */
 #define ZPK_NO_TRAMP    0xffffffff
-#define ZPK_CONTRACT_HEADER 80
+#define ZPK_JUMP        0xfffffffe
+#define ZPK_POINTER     0xfffffffd
+#define ZPK_WORD32      0xfffffffc
+#define ZPK_WORD16      0xfffffffb
+#define ZPK_TRY16       0xfffffffa
+#define ZPK_JUMP_IF     0x80000000  /* plus the commit predicate's TEXT offset */
+#define ZPK_CONTRACT_HEADER 88
 #define ZPK_INTERFACE_SIZE 12
 #define ZPK_HEADER      64
 #define ZPK_NAME_SIZE   8
 #define ZPK_KIND_SIZE   8
 #define ZPK_RECORD      12
+#define ZPK_METRIC      16
 #define ZPK_ALIGN       32
 #define ZPK_TEXT        1
 #define ZPK_DATA        2
@@ -43,6 +53,9 @@
 #define ZPK_KIND_OFFSET         64
 #define ZPK_INIT_OFFSET         72
 #define ZPK_RETIRE_OFFSET       76
+/* Image-relative offset of file-backed DATA records. Both zero if absent. */
+#define ZPK_METRICS_OFFSET      80
+#define ZPK_NMETRIC_OFFSET      84
 
 /* Package names, interface names and package kinds are fixed-width fields,
  * zero padded, with no terminator when full ("SYNC_LFO"). Compare all bytes.

@@ -76,19 +76,19 @@ class TestSendToZoia(unittest.TestCase):
     def custom_image(self):
         image = bytearray(self.outgoing)
         struct.pack_into("<I", image, 28, 250)
-        image[63] = 15
+        image[63] = 192
         return bytes(image)
 
     def test_live_send_rechecks_module_identity_after_confirmation(self):
-        expected = {15: {"name": "Slope Filter", "options": [("mode", ["low", "high"])]}}
-        for active in ({}, {15: {"name": "Other", "options": []}},
-                       {15: {"name": "Slope Filter", "options": []}}):
+        expected = {192: {"name": "Slope Filter", "options": [("mode", ["low", "high"])]}}
+        for active in ({}, {192: {"name": "Other", "options": []}},
+                       {192: {"name": "Slope Filter", "options": []}}):
             with self.subTest(active=active), patch.object(zoib, "_custom_catalog") as catalog:
                 def confirm(backup, slot):
                     catalog.return_value = active
                     return True
 
-                with self.assertRaisesRegex(RuntimeError, "#15"):
+                with self.assertRaisesRegex(RuntimeError, "#192"):
                     zoib.send_patch(object(), Event(), self.custom_image(), self.directory,
                                     confirm, expected_catalog=expected)
                 self.sdk.zoib_patch_put.assert_not_called()
@@ -99,14 +99,14 @@ class TestSendToZoia(unittest.TestCase):
 
     def test_local_patch_conflicting_standard_id_is_not_sent(self):
         self.outgoing = self.custom_image()
-        with patch.object(zoib, "_custom_catalog", return_value={15: {"name": "Other", "options": []}}):
+        with patch.object(zoib, "_custom_catalog", return_value={192: {"name": "Other", "options": []}}):
             with self.assertRaisesRegex(RuntimeError, "Slope Filter"):
                 self.send(Mock(return_value=True))
         self.sdk.zoib_patch_put.assert_not_called()
 
     def test_slope_survives_card_removal_until_the_device_catalog_changes(self):
         self.outgoing = self.custom_image()
-        active = {15: {"name": "Slope Filter", "options": []}}
+        active = {192: {"name": "Slope Filter", "options": []}}
         with patch.object(zoib, "_custom_catalog", side_effect=[active, active, {}]), \
              patch.object(zoib.zoib_release, "check_module_files") as card_check:
             self.send(Mock(return_value=True))

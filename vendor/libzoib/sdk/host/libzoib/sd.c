@@ -225,6 +225,18 @@ zoib_result zoib_sd_stat(zoib_sd *sd, const char *name, struct zoib_file *out)
     return rv;
 }
 
+zoib_result zoib_sd_remove(zoib_sd *sd, const char *name)
+{
+    char normalized[ZSD_NAME_SIZE];
+    size_t n = name ? strlen(name) : 0;
+    if (!sd || n >= sizeof normalized || !name_ok((const uint8_t *)name, n, normalized))
+        return ZOIB_EINVAL;
+    struct reply r;
+    zoib_result rc = run_async(sd->session, ZSD_REMOVE, (const uint8_t *)normalized, n, &r);
+    if (rc) return rc;
+    return r.size ? ZOIB_EBADMSG : ZOIB_OK;
+}
+
 static zoib_result read_chunk(zoib_session *s, uint32_t fd, unsigned off, uint8_t *dst, unsigned n)
 {
     uint8_t p[10];
