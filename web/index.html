@@ -3,13 +3,10 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#15140f">
-    <meta name="description" content="Inspect Empress Effects ZOIA patch files privately in your browser.">
+    <meta name="theme-color" content="#e8ebef">
+    <meta name="description" content="Open, edit, and organize Empress Effects ZOIA patches in your browser.">
     <title>ZOIA Patchwork</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=0.18.0">
+    <link rel="stylesheet" href="styles.css?v=0.19.0">
   </head>
   <body>
     <header class="topbar">
@@ -17,33 +14,30 @@
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span>ZOIA <b>Patchwork</b></span>
       </a>
-      <span class="privacy"><span></span> Local-only processing</span>
-      <button class="library-nav" id="browse-nav" type="button">PatchStorage</button>
-      <button class="library-nav" id="library-nav" type="button">Library <span id="library-count">0</span></button>
-      <button class="library-nav" id="banks-nav" type="button">Banks <span id="bank-count">0</span></button>
-      <a class="github-link" href="https://github.com/meanmedianmoge/zoia_lib" target="_blank" rel="noreferrer">Source ↗</a>
+      <nav class="main-nav" aria-label="Patchwork views">
+        <button class="library-nav" id="browse-nav" type="button">PatchStorage</button>
+        <button class="library-nav" id="library-nav" type="button">Library <span id="library-count">0</span></button>
+        <button class="library-nav" id="banks-nav" type="button">Banks <span id="bank-count">0</span></button>
+      </nav>
     </header>
 
     <main>
       <section class="hero" id="hero">
-        <div class="eyebrow">Browser experiment · v0.18</div>
-        <h1>See what’s inside<br><em>your sound.</em></h1>
-        <p class="hero-copy">A lightweight patch inspector for the Empress Effects ZOIA. No install, no account, and your files never leave this browser.</p>
-
-        <div class="drop-zone" id="drop-zone">
-          <input type="file" id="file-input" accept=".bin,.zip,application/octet-stream,application/zip">
-          <div class="drop-icon" aria-hidden="true">↓</div>
-          <div>
-            <strong>Drop a ZOIA patch here</strong>
-            <span>or choose a <code>.bin</code> or <code>.zip</code> file</span>
+        <div class="launcher-title"><h1>Open a patch</h1></div>
+        <div class="launcher-body">
+          <div class="drop-zone" id="drop-zone">
+            <input type="file" id="file-input" aria-label="Choose ZOIA patch file" tabindex="-1" accept=".bin,.zip,application/octet-stream,application/zip">
+            <div class="drop-icon" aria-hidden="true">↓</div>
+            <div>
+              <strong>Drop a <code>.bin</code> or <code>.zip</code> file here</strong>
+              <span>Imported patches are stored in this browser.</span>
+            </div>
+            <button class="button primary" id="choose-button" type="button">Choose file…</button>
           </div>
-          <button class="button primary" id="choose-button" type="button">Choose patch</button>
-        </div>
-
-        <div class="demo-row">
-          <button class="button secondary" id="new-patch-button" type="button">New patch</button>
-          <button class="text-button" id="demo-button" type="button">Try the included demo patch <span>→</span></button>
-          <span>Works in modern desktop and mobile browsers</span>
+          <div class="demo-row">
+            <button class="button secondary" id="new-patch-button" type="button">New patch</button>
+            <button class="button secondary" id="demo-button" type="button">Open demo patch</button>
+          </div>
         </div>
       </section>
 
@@ -51,7 +45,6 @@
         <div class="browse-head">
           <div>
             <button class="back-button" id="browse-home" type="button">← Back home</button>
-            <div class="eyebrow">ZOIA community patches</div>
             <h2>Browse PatchStorage</h2>
             <p>Explore public patches and save compatible binaries directly into your local browser library.</p>
           </div>
@@ -77,7 +70,6 @@
         <div class="banks-head">
           <div>
             <button class="back-button" id="banks-home" type="button">← Back home</button>
-            <div class="eyebrow">SD-ready organization</div>
             <h2>Bank builder</h2>
             <p>Arrange local patches into 64 numbered ZOIA slots, then export the complete bank.</p>
           </div>
@@ -134,7 +126,6 @@
         <div class="library-head">
           <div>
             <button class="back-button" id="library-home" type="button">← Back home</button>
-            <div class="eyebrow">Stored in this browser</div>
             <h2>Patch library</h2>
             <p>Build a working collection without uploading anything. Your patches stay in this browser’s local storage.</p>
           </div>
@@ -190,15 +181,14 @@
 
         <nav class="view-tabs" aria-label="Patch views">
           <button class="view-tab active" type="button" data-view="inventory">Inventory</button>
-          <button class="view-tab" type="button" data-view="visualizer">Patch visualizer <span class="beta-tag">Mockup</span></button>
+          <button class="view-tab" type="button" data-view="visualizer">Visualizer</button>
         </nav>
 
         <div class="dashboard view-pane" id="inventory-view">
           <section class="panel module-panel">
             <div class="panel-head">
               <div>
-                <span class="section-label">Module inventory</span>
-                <h3>Building blocks</h3>
+                <h3>Modules</h3>
               </div>
               <label class="search"><span>⌕</span><input id="module-search" type="search" placeholder="Filter modules…" aria-label="Filter modules"></label>
             </div>
@@ -209,13 +199,13 @@
           <aside class="side-column">
             <section class="panel">
               <div class="panel-head compact">
-                <div><span class="section-label">Canvas map</span><h3>Pages</h3></div>
+                <div><h3>Pages</h3></div>
               </div>
               <div class="page-list" id="page-list"></div>
             </section>
             <section class="panel">
               <div class="panel-head compact">
-                <div><span class="section-label">Signal flow</span><h3>Connection mix</h3></div>
+                <div><h3>Connection strengths</h3></div>
               </div>
               <div class="strength-chart" id="strength-chart"></div>
             </section>
@@ -285,13 +275,13 @@
         <p class="editor-custom-notice" id="editor-custom-notice" hidden>Custom ZoiB modules use the bundled offline layouts when they match the saved patch. Use ZoiB firmware to load patches with custom modules.</p>
         <div class="editor-workbench" id="editor-classic">
           <aside class="editor-pane editor-catalog-pane">
-            <div class="editor-pane-head"><div><span class="section-label">Available modules</span><h3>Catalog</h3></div></div>
+            <div class="editor-pane-head"><h3>Module catalog</h3></div>
             <label class="editor-search"><span>⌕</span><input id="full-editor-catalog-search" type="search" placeholder="Search module types…"></label>
             <div class="full-editor-list catalog-list" id="full-editor-catalog"></div>
             <p class="editor-pane-note">Select a module type to add it at the next open grid position.</p>
           </aside>
           <section class="editor-pane editor-patch-pane">
-            <div class="editor-pane-head"><div><span class="section-label">Patch modules</span><h3 id="full-editor-module-count">Modules</h3></div></div>
+            <div class="editor-pane-head"><h3 id="full-editor-module-count">Modules</h3></div>
             <label class="editor-search"><span>⌕</span><input id="full-editor-module-search" type="search" placeholder="Find in this patch…"></label>
             <div class="full-editor-list patch-module-list" id="full-editor-modules"></div>
             <div class="module-list-actions">
@@ -301,7 +291,7 @@
             </div>
           </section>
           <section class="editor-pane editor-inspector-pane">
-            <div class="editor-pane-head"><div><span class="section-label">Module details</span><h3 id="full-editor-module-title">Select a module</h3></div></div>
+            <div class="editor-pane-head"><h3 id="full-editor-module-title">Select a module</h3></div>
             <div class="full-editor-empty" id="full-editor-empty">Choose a patch module to edit its name, placement, parameters, and routes.</div>
             <div class="full-editor-details" id="full-editor-details" hidden>
               <div class="editor-field-grid">
@@ -493,9 +483,9 @@
       </form>
     </dialog>
 
-    <footer>
-      <span>Experimental web companion to ZOIA Librarian.</span>
-      <span>Not affiliated with Empress Effects.</span>
+    <footer class="app-status">
+      <span>Patchwork v0.19 · Browser companion to ZOIA Librarian</span>
+      <span>Not affiliated with Empress Effects. <a class="github-link" href="https://github.com/meanmedianmoge/zoia_lib" target="_blank" rel="noreferrer">Source ↗</a></span>
     </footer>
     <script type="module" src="app.js?v=0.18.0"></script>
   </body>
