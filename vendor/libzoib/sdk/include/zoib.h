@@ -148,6 +148,27 @@ ZOIB_API zoib_result zoib_pkg_install(zoib_session *, const struct zoib_blob *,
                                       struct zoib_install_item *out);
 
 
+/* METRICS: package and instance values
+ * ======================================================================== */
+
+#define ZOIB_METRIC_UINT32 1u
+struct zoib_metric {
+    zoib_string package, name, value; /* decimal text, signed for state and heap index */
+    unsigned type;
+    int instance;                     /* nonzero if module, page and cell are valid */
+    unsigned module, page, cell;      /* graph node index, page and first grid cell */
+    uint32_t raw;
+};
+
+/* Sample POWF and SRAM counters, then NAM and CONV outputs via PATCHMID.
+ * Optional filter: case-insensitive substring of "PACKAGE.name".
+ * Missing services and unmatched filters yield no rows. Samples are sequential.
+ * Stop on visitor or transport error. Discard partial results on failure.
+ * CONV.peak saturates at 524288 cycles. Cast raw state/index to int32_t. */
+typedef zoib_result (*zoib_metric_fn)(void *, const struct zoib_metric *);
+ZOIB_API zoib_result zoib_metrics(zoib_session *, const char *filter, zoib_metric_fn, void *);
+
+
 /* SDMIDI: files on the SD card
  * ======================================================================== */
 

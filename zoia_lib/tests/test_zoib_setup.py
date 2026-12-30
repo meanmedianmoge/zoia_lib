@@ -37,6 +37,29 @@ class TestMonitor(unittest.TestCase):
             self.assertEqual(visit(context, c.pointer(package)), zoib.OK)
         return zoib.OK
 
+    def test_metrics_copy_signed_values_and_discard_incomplete_samples(self):
+        def sample(session, query, visit, context):
+            self.assertEqual(query, b".state")
+            item = zoib.ZoibMetric(package=b"NAM", name=b"state", value=b"-2", raw=0xfffffffe,
+                                   instance=1, module=3, page=0, cell=7)
+            self.assertEqual(visit(context, c.pointer(item)), zoib.OK)
+            item.value = b"2"
+            return result
+
+        self.sdk.zoib_metrics.side_effect = sample
+        result = zoib.OK
+        self.assertEqual(zoib.read_metrics(Mock(), Event(), ".state"),
+                         [zoib.Metric("NAM", "state", "-2", (3, 0, 7))])
+        result = zoib.STALE
+        with self.assertRaisesRegex(RuntimeError, "patch changed"):
+            zoib.read_metrics(Mock(), Event(), ".state")
+
+    def test_older_abi5_library_still_reads_inventory(self):
+        del self.sdk.zoib_metrics
+        info = zoib.read_device_info(Mock(), Event())
+        self.assertFalse(info.metrics_available)
+        self.assertEqual(info.packages, self.packages)
+
     def test_inventory_is_independent_of_patch_service(self):
         self.packages.pop("PATCHMID")
         self.packages["PATCH"] ^= 1
@@ -172,6 +195,32 @@ class TestSetupPanel(unittest.TestCase):
         self.assertIsNone(self.tab.device_info)
         self.assertEqual(self.tab.packages.text(), "—")
         self.assertFalse(self.tab.recheck.isEnabled())
+
+    @patch.object(midi, "read_metrics")
+    def test_metrics_only_run_on_request(self, metrics):
+        self.read_info.return_value = zoib.DeviceInfo(
+            "5.41", release.BUILD_ID, release.RUNTIME_CHECKSUM, self.info.packages, metrics_available=True)
+        self.tab.connect_button.click()
+        self.finish()
+        self.tab.read_status.click()
+        self.finish()
+        metrics.assert_not_called()
+        self.assertFalse(self.tab.metrics_button.isHidden())
+        metrics.return_value = [zoib.Metric("POWF", "hits", "47"),
+                                zoib.Metric("CONV", "peak", "524288", (5, 2, 7))]
+        self.tab.metrics_button.click()
+        self.finish()
+        metrics.assert_called_once()
+        dialog = self.tab.findChild(midi.MetricsDialog)
+        table = dialog.findChild(midi.QTreeWidget)
+        self.assertEqual(table.topLevelItem(0).text(2), "47")
+        self.assertEqual(table.topLevelItem(1).text(2), "≥ 524288 cycles")
+        self.assertEqual(table.topLevelItem(1).text(5), "7")
+        dialog.close()
+        metrics.return_value = []
+        self.tab.metrics_button.click()
+        self.finish()
+        self.assertIn("No active", self.tab.status.text())
 
     def test_idle_connection_and_tab_switches_do_not_query_the_pedal(self):
         self.tab.slot_timer.setInterval(15)

@@ -62,6 +62,25 @@ class ZoibLivePackage(c.Structure):
 PackageVisitor = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(ZoibLivePackage))
 
 
+class ZoibMetric(c.Structure):
+    _fields_ = [
+        ("package", c.c_char * 64), ("name", c.c_char * 64), ("value", c.c_char * 64),
+        ("type", c.c_uint), ("instance", c.c_int), ("module", c.c_uint),
+        ("page", c.c_uint), ("cell", c.c_uint), ("raw", c.c_uint32),
+    ]
+
+
+MetricVisitor = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(ZoibMetric))
+
+
+@dataclass(frozen=True)
+class Metric:
+    package: str
+    name: str
+    value: str
+    location: tuple[int, int, int] | None = None
+
+
 class ZoibBlob(c.Structure):
     _fields_ = [("bytes", BytePointer), ("size", c.c_size_t)]
 
@@ -77,6 +96,7 @@ class DeviceInfo:
     runtime_checksum: int
     packages: dict[str, int]
     inventory_error: str = ""
+    metrics_available: bool = False
 
     @property
     def missing(self):
@@ -213,6 +233,10 @@ def load_sdk():
             function = getattr(sdk, name)
             function.argtypes = args
             function.restype = result
+        # Earlier ABI 5 libraries support editing but predate package metrics.
+        if hasattr(sdk, "zoib_metrics"):
+            sdk.zoib_metrics.argtypes = (c.c_void_p, c.c_char_p, MetricVisitor, c.c_void_p)
+            sdk.zoib_metrics.restype = c.c_int
     except (OSError, AttributeError) as error:
         raise RuntimeError(f"Could not load libzoib from {library}: {error}") from error
     return sdk
@@ -361,7 +385,31 @@ def _device_info(sdk, session, check, cancelled):
         # A partial inventory cannot establish which packages are missing.
         packages.clear()
         error = str(exc)
-    return DeviceInfo(firmware, bytes(status.build_id).hex(), status.runtime_checksum, packages, error)
+    return DeviceInfo(firmware, bytes(status.build_id).hex(), status.runtime_checksum,
+                      packages, error, metrics_available=hasattr(sdk, "zoib_metrics"))
+
+
+def read_metrics(connection, cancelled, query=None):
+    """Read a single snapshot. Module readings can require a full graph scan."""
+    rows = []
+
+    @MetricVisitor
+    def visit(_context, pointer):
+        if cancelled.is_set():
+            return IO_ERROR
+        item = pointer.contents
+        location = (item.module, item.page, item.cell) if item.instance else None
+        # The SDK owns this row and formats signed heap indices and error codes.
+        rows.append(Metric(item.package.decode("ascii", "replace"), item.name.decode("ascii", "replace"),
+                           item.value.decode("ascii", "replace"), location))
+        return OK
+
+    with _monitor_session(connection, cancelled) as (sdk, session, check):
+        if not hasattr(sdk, "zoib_metrics"):
+            raise RuntimeError("Package metrics require the updated ZoiB 2.5.1 desktop library.")
+        pattern = query.encode("ascii") if query else None
+        check(sdk.zoib_metrics(session, pattern, visit, None), "Reading package metrics")
+    return rows
 
 
 def _get_patch(sdk, patch, check):

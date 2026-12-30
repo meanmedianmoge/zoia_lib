@@ -466,13 +466,19 @@ _Static_assert(ZOIB_PATCH_COLOR == ZPM_FEATURE_COLOR && ZOIB_PATCH_STRENGTH == Z
                ZOIB_PATCH_CV == ZPM_FEATURE_CV && ZOIB_PATCH_METER == ZPM_FEATURE_METER &&
                ZOIB_PATCH_CHECKED_SET == ZPM_FEATURE_CHECKED_SET, "patch features");
 
-zoib_result zoib_patch_features(zoib_patch *patch, uint32_t *out)
+static zoib_result features(zoib_patch *patch, uint32_t *out, bool optional)
 {
     if (!patch || !out) {
         return ZOIB_EINVAL;
     }
     struct reply r;
-    zoib_result rc = exchange(patch->session, FEATURES, NULL, 0, &r);
+    bool refused;
+    zoib_result rc = request_with_origin(patch->session, ZPM_SERVICE, ZPM_PROTO, FEATURES,
+                                         NULL, 0, &r, &refused);
+    if (optional && refused && (rc == ZOIB_ENOSERVICE || rc == ZOIB_ENOTSUP)) {
+        *out = 0;
+        return ZOIB_OK;
+    }
     if (rc != ZOIB_OK) {
         return rc;
     }
@@ -481,6 +487,16 @@ zoib_result zoib_patch_features(zoib_patch *patch, uint32_t *out)
     }
     *out = get32(r.data);
     return ZOIB_OK;
+}
+
+zoib_result zoib_patch_features(zoib_patch *patch, uint32_t *out)
+{
+    return features(patch, out, false);
+}
+
+zoib_result patch_features_optional(zoib_patch *patch, uint32_t *out)
+{
+    return features(patch, out, true);
 }
 
 zoib_result zoib_patch_cv(zoib_patch *patch, const struct zoib_port *port, uint32_t revision,

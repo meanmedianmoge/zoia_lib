@@ -184,7 +184,15 @@ six required `.zpk` files from the guide’s prepared `sdcard/zoib/` folder
 to `/ZOIB/`. This includes the ZBase patch recall fix. Reboot and click
 **Check Again**. The bootloader and firmware image are unchanged.
 
-The latest ZIP adds [POWF](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/powf.md),
+The latest 2.5.1 ZIP updates the desktop tools. If you already have the
+POWF build, all 15 device packages, firmware and bootloader are unchanged.
+In **Live Editor**, click **Metrics…** to take a single
+[package snapshot](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/metrics.md).
+It shows POWF cache counts, SRAM usage, NAM and IR Room states, and IR Room
+peak render cycles when available. Module, page and cell numbers start at
+zero. Slot and DSP auto-refresh never requests these readings.
+
+The ZIP includes [POWF](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/powf.md),
 an experimental cache for repeated power calculations. If you already use
 the SRAM build, no required packages changed. POWF and
 [SRAM](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/sram.md)

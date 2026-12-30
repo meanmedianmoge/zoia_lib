@@ -122,7 +122,7 @@ static zoib_result wait_reply(zoib_session *s, unsigned service, struct reply *o
 
 static zoib_result exchange(zoib_session *s, unsigned service, unsigned version, unsigned op,
                             const void *args, unsigned size, struct reply *out, bool *refused,
-                            unsigned attempts)
+                            unsigned attempts, bool versioned)
 {
     if (refused) {
         *refused = false;
@@ -132,12 +132,15 @@ static zoib_result exchange(zoib_session *s, unsigned service, unsigned version,
         return ZOIB_EINVAL;
     }
     s->seq = s->seq % 255 + 1;
-    uint8_t body[ZL_MAX_BODY] = { service, s->seq, version, op }, wire[ZL_MAX_WIRE];
+    uint8_t body[ZL_MAX_BODY] = { service, s->seq }, wire[ZL_MAX_WIRE];
+    unsigned header = 2;
+    if (versioned) body[header++] = version;
+    body[header++] = op;
     if (size) {
-        memcpy(body + 4, args, size);
+        memcpy(body + header, args, size);
     }
     unsigned length;
-    zoib_result rv = zl_frame(wire, body, size + 4, &length);
+    zoib_result rv = zl_frame(wire, body, size + header, &length);
     if (rv != ZOIB_OK) {
         return rv;
     }
@@ -155,14 +158,19 @@ static zoib_result exchange(zoib_session *s, unsigned service, unsigned version,
     return ZOIB_ETIMEDOUT;
 }
 
+zoib_result request_stats(zoib_session *s, unsigned service, unsigned op, struct reply *out, bool *refused)
+{
+    return exchange(s, service, 0, op, NULL, 0, out, refused, s ? s->attempts : 0, false);
+}
+
 zoib_result request_with_origin(zoib_session *s, unsigned service, unsigned version, unsigned op,
                                 const void *args, unsigned size, struct reply *out, bool *refused)
 {
-    return exchange(s, service, version, op, args, size, out, refused, s ? s->attempts : 0);
+    return exchange(s, service, version, op, args, size, out, refused, s ? s->attempts : 0, true);
 }
 
 zoib_result request_once(zoib_session *s, unsigned service, unsigned version, unsigned op,
                          const void *args, unsigned size)
 {
-    return exchange(s, service, version, op, args, size, NULL, NULL, 1);
+    return exchange(s, service, version, op, args, size, NULL, NULL, 1, true);
 }

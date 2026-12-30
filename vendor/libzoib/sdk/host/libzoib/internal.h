@@ -11,9 +11,14 @@ zoib_result session_now_ms(const zoib_session *, uint64_t *out);
 zoib_result session_delay_ms(const zoib_session *, unsigned ms);
 zoib_result send_once(zoib_session *, const uint8_t *, size_t);
 
+/* Only an explicit remote refusal counts as an absent PATCHMID feature set. */
+zoib_result patch_features_optional(zoib_patch *, uint32_t *out);
+
 /* A reply borrows the session's decoded frame until the next request.
  * Passing a null out requires an empty successful reply. */
 struct reply { const uint8_t *data; unsigned size; };
+/* POWF and SRAM take a single opcode with no protocol version byte. */
+zoib_result request_stats(zoib_session *, unsigned service, unsigned op, struct reply *, bool *refused);
 zoib_result request_once(zoib_session *, unsigned service, unsigned version, unsigned op,
                          const void *args, unsigned size);
 /* Only a matched, well-formed remote error sets refused. Callback failures

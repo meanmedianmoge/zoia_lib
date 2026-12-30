@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -16,6 +18,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -25,11 +29,42 @@ from zoia_lib.backend import zoib_packages
 from zoia_lib.backend.midi import BYPASS_CC, CONTINUE, START, STOP, IncomingClock, MidiConnection
 from zoia_lib.backend.patch_binary import PatchBinary, custom_function_ids
 from zoia_lib.backend.zoib import (
-    DeviceBusy, PatchSendError, ZoibMeter, read_active_status, read_device_info, read_editor_patch, send_patch,
+    DeviceBusy, PatchSendError, ZoibMeter, read_active_status, read_device_info, read_editor_patch, read_metrics,
+    send_patch,
 )
 from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION, module_conflicts, package_detail
 from zoia_lib.interface.ZOIALibrarian_guide import LiveEditorGuide
 from zoia_lib.interface.ZOIALibrarian_packages import ExtrasDialog
+
+
+class MetricsDialog(QDialog):
+    def __init__(self, parent, rows):
+        super().__init__(parent)
+        self.setWindowTitle("ZoiB package metrics")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        layout = QVBoxLayout(self)
+        table = QTreeWidget()
+        table.setRootIsDecorated(False)
+        table.setAlternatingRowColors(True)
+        table.setHeaderLabels(["Package", "Metric", "Value", "Module", "Page", "Cell"])
+        for row in rows:
+            value = row.value
+            if row.name == "state":
+                value = {"0": "Loading", "1": "Preparing", "2": "Ready"}.get(value, f"Error {value}")
+            elif row.package == "CONV" and row.name == "peak":
+                value = ("≥ " if value == "524288" else "") + value + " cycles"
+            elif row.package == "SRAM" and row.name.startswith(("usable", "live", "largest")):
+                value += " bytes"
+            position = [str(n) for n in row.location] if row.location else []
+            QTreeWidgetItem(table, [row.package, row.name, value, *position])
+        for col in range(table.columnCount()):
+            table.resizeColumnToContents(col)
+        layout.addWidget(table)
+        layout.addWidget(QLabel("One-time reading. Module, page and cell numbers start at zero."))
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.resize(540, 400)
 
 
 @dataclass(frozen=True)
@@ -185,6 +220,9 @@ class LiveEditorTab(QWidget):
         refresh_controls = QHBoxLayout()
         refresh_controls.addWidget(self.read_status)
         refresh_controls.addWidget(self.auto_refresh)
+        self.metrics_button = QPushButton("Metrics…", clicked=self._read_metrics)
+        self.metrics_button.setToolTip("Read POWF, SRAM, NAM and IR Room once. May scan the patch.")
+        refresh_controls.addWidget(self.metrics_button)
         refresh_controls.addStretch()
         ports.addRow("", refresh_controls)
         connection_row = QHBoxLayout()
@@ -481,6 +519,8 @@ class LiveEditorTab(QWidget):
         self.recheck.setEnabled(can_transfer)
         can_observe = self.has_patch_connection and not (self.device_info and self.device_info.missing)
         self.read_status.setEnabled(can_observe and self.transfer is None)
+        self.metrics_button.setVisible(bool(self.device_info and self.device_info.metrics_available))
+        self.metrics_button.setEnabled(can_transfer and not clock_running)
         self.auto_refresh.setEnabled(can_observe)
         reason = zoib_packages.unavailable_reason(self.device_info)
         self.install_button.setEnabled(can_transfer and not clock_running and not reason)
@@ -627,6 +667,10 @@ class LiveEditorTab(QWidget):
             return
         self._start_transfer(slot_check=True)
 
+    def _read_metrics(self):
+        if self.has_patch_connection and not self.connection.clock_running and self._ready_for_patch_transfer():
+            self._start_transfer("Reading package metrics…", live_request=read_metrics)
+
     def _ready_for_patch_transfer(self):
         if self.transfer is not None and self.transfer.slot_check:
             self._cancel_transfer()
@@ -743,6 +787,13 @@ class LiveEditorTab(QWidget):
             worker.deleteLater()
 
     def _show_transfer_result(self, worker):
+        if worker.live_request is read_metrics:
+            if worker.error or not worker.live_result:
+                self._set_transfer_status(worker.error or "No active packages or modules reported metrics.")
+            else:
+                self._set_transfer_status("Package metrics received.")
+                MetricsDialog(self, worker.live_result).open()
+            return
         if worker.live_request is not None:
             self._set_transfer_status(worker.error or "Live edit ready. Use Save on ZOIA to keep changes.")
             return
