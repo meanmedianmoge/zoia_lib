@@ -51,6 +51,7 @@ jobs:
     name: Select macOS verification
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       statuses: read
     outputs:
       fallback: ${{ steps.route.outputs.fallback }}
@@ -71,19 +72,29 @@ jobs:
           repo, sha = env['GITHUB_REPOSITORY'], env['GITHUB_SHA']
           previous = int(env['GITHUB_RUN_ATTEMPT']) - 1
           attempt = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs/{env['GITHUB_RUN_ID']}/attempts/{previous}"
-          url = f"{env['GITHUB_API_URL']}/repos/{repo}/commits/{sha}/statuses?per_page=100"
-          request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + env['GH_TOKEN']})
-          with urllib.request.urlopen(request, timeout=30) as response:
-              statuses = json.load(response)
+          def get(path):
+              url = f"{env['GITHUB_API_URL']}/repos/{repo}/{path}"
+              request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + env['GH_TOKEN']})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+
+          statuses = get(f"commits/{sha}/statuses?per_page=100")
           # Statuses are newest first. Never reuse a superseded result or one from a different run.
           status = next((s for s in statuses if s['context'] == 'macOS ARM64 (self-hosted fallback)'), None)
           if (status and status['state'] == 'success' and status['target_url'] == attempt
                   and status['creator']['login'] == env['GITHUB_REPOSITORY_OWNER']):
+              # A hosted runner may have started while the private job was running.
+              # Never substitute a fallback for a job that actually ran.
+              jobs = get(f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{previous}/jobs")['jobs']
+              macs = [j for j in jobs if j['name'] == 'verify (macos-latest)']
+              if (len(macs) != 1 or macs[0]['head_sha'] != sha or macs[0]['runner_id']
+                      or macs[0]['steps'] or macs[0]['conclusion'] != 'cancelled'):
+                  raise SystemExit(0)  # Leave fallback unset and run hosted verification.
               print(f"Verified the self-hosted ARM64 result for {sha}")
               with open(env['GITHUB_OUTPUT'], 'a') as output:
                   print("fallback=true", file=output)
               with open(env['GITHUB_STEP_SUMMARY'], 'a') as summary:
-                  print(f"Self-hosted macOS ARM64 passed for `{sha}` after [hosted capacity cancellation]({attempt}).", file=summary)
+                  print(f"Self-hosted macOS ARM64 passed for `{sha}` after the [hosted queue delay]({attempt}).", file=summary)
           PY
       - name: Use GitHub ARM64
         if: steps.route.outputs.fallback != 'true'
