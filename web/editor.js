@@ -25,7 +25,7 @@ export function editModuleSettings(buffer, module, { colorId, parameters }) {
   if (!Array.isArray(parameters) || parameters.length !== module.parameters.length) throw new Error("The saved parameter list is incomplete.");
   const output = buffer.slice(0);
   const view = new DataView(output);
-  view.setInt32(module.headerColorOffset, colorId, true);
+  if (colorId !== module.colorId) view.setInt32(module.headerColorOffset, colorId, true);
   if (Number.isInteger(module.colorOffset)) view.setInt32(module.colorOffset, colorId, true);
   parameters.forEach((value, index) => {
     const raw = Number(value);
@@ -46,7 +46,7 @@ export function editModuleConfigurations(buffer, patch, configurations) {
     const savedLength = module.savedDataLength || 0; const sizeWords = 14 + config.parameters.length + savedLength / 4;
     const record = new ArrayBuffer(sizeWords * 4); const bytes = new Uint8Array(record); const view = new DataView(record);
     bytes.set(new Uint8Array(buffer, module.recordOffset, Math.min(40, module.recordLength)), 0);
-    view.setInt32(0, sizeWords, true); view.setInt32(12, module.panel ? 127 : config.page, true); view.setInt32(16, config.headerColorId ?? config.colorId, true); view.setInt32(20, module.panel ? module.position : config.position, true); view.setInt32(24, config.parameters.length, true);
+    view.setInt32(0, sizeWords, true); view.setInt32(12, module.panel ? 127 : config.page, true); view.setInt32(16, config.colorId === module.colorId ? module.headerColorId : config.colorId, true); view.setInt32(20, module.panel ? module.position : config.position, true); view.setInt32(24, config.parameters.length, true);
     bytes.fill(0, 32, 40); (config.optionIndices || []).slice(0, 8).forEach((value, optionIndex) => { bytes[32 + optionIndex] = Number(value) || 0; });
     config.parameters.forEach((value, parameterIndex) => view.setInt32((10 + parameterIndex) * 4, value, true));
     if (savedLength) bytes.set(new Uint8Array(buffer, module.savedDataOffset, savedLength), (10 + config.parameters.length) * 4);
@@ -104,7 +104,9 @@ export function insertModule(buffer, patch, { typeId, definition, page, position
   return output;
 }
 
-export function editLayoutAndRoutes(buffer, patch, { modules, connections, pages, starred, order }) {
+export function editLayoutAndRoutes(buffer, patch, {
+  modules, connections, pages, pageNameCount = patch.sections.storedPageCount, starred, order
+}) {
   if (!Array.isArray(modules) || modules.length !== patch.modules.length) throw new Error("The module layout is incomplete.");
   if (!Array.isArray(connections) || connections.length > 4096) throw new Error("The routing list is invalid.");
   const occupied = new Set();
@@ -168,10 +170,14 @@ export function editLayoutAndRoutes(buffer, patch, { modules, connections, pages
     if (pages.length < 1 || pages.length > 64 || chosen.some((number) => !patch.modules[number].panel && modules[number].page >= pages.length)) {
       throw new Error("The page list must cover all module placements.");
     }
-    word(pages.length);
-    pages.forEach((name, index) => {
+    // Modules can occupy pages beyond the stored name table. Keep explicit
+    // blank records and extend the table only for names or newly added pages.
+    let storedCount = pages.length;
+    while (storedCount > pageNameCount && !pages[storedCount - 1]) storedCount -= 1;
+    word(storedCount);
+    pages.slice(0, storedCount).forEach((name, index) => {
       const previous = patch.pages[index];
-      if (previous?.customName === name && previous.nameOffset !== null) append(new Uint8Array(placed, previous.nameOffset, 16));
+      if (previous?.customName === name && Number.isInteger(previous.nameOffset)) append(new Uint8Array(placed, previous.nameOffset, 16));
       else {
         const field = new Uint8Array(16);
         writeFixedText(field, 0, name);

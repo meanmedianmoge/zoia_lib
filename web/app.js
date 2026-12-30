@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.18.0";
-import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.18.0";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.18.0";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.18.0";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.18.0";
-import { createZip, readZip } from "./zip.js?v=0.18.0";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.2";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.2";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.2";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.2";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.2";
+import { createZip, readZip } from "./zip.js?v=0.19.2";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.18.0";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.2";
 
-const ASSET_VERSION = "0.18.0";
+const ASSET_VERSION = "0.19.2";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -580,9 +580,10 @@ function createFullEditorDraft() {
   return {
     patchName: currentPatch.name,
     pages: currentPatch.pages.map((page) => page.customName),
+    pageNameCount: Math.min(64, currentPatch.sections.storedPageCount),
     starred: currentPatch.starred.map(({ module, block, midiCc }) => ({ module, block, midiCc })),
     names: currentPatch.modules.map((module) => module.customName),
-    settings: currentPatch.modules.map((module) => ({ colorId: module.colorId, headerColorId: module.headerColorId, optionIndices: [...module.optionIndices], parameterValues: Object.fromEntries(module.parameters.map((parameter) => [parameter.name, parameter.raw])) })),
+    settings: currentPatch.modules.map((module) => ({ colorId: module.colorId, optionIndices: [...module.optionIndices], parameterValues: Object.fromEntries(module.parameters.map((parameter) => [parameter.name, parameter.raw])) })),
     layouts: currentPatch.modules.map((module) => ({ page: module.page, position: module.position })),
     connections: currentPatch.connections.map(({ sourceModule, sourceBlock, destinationModule, destinationBlock, strengthRaw }) => ({ sourceModule, sourceBlock, destinationModule, destinationBlock, strengthRaw }))
   };
@@ -691,13 +692,12 @@ function materializeFullEditorDraft() {
     const defaults = module.customLayout ? blocks.map((block) => block.default) : defaultParameterRaw(editorDefinition(module), blocks);
     const parameters = optionsChanged ? blocks.map((block, i) => setting.parameterValues[block.name] ?? defaults[i])
       : module.parameters.map((parameter) => setting.parameterValues[parameter.name] ?? parameter.raw);
-    return { name, colorId: setting.colorId, headerColorId: setting.colorId === module.colorId ? setting.headerColorId : setting.colorId,
-      optionIndices: setting.optionIndices, ...layout, parameters };
+    return { name, colorId: setting.colorId, optionIndices: setting.optionIndices, ...layout, parameters };
   });
   const configured = configurations.some(Boolean) ? editModuleConfigurations(renamed, currentPatch, configurations) : renamed;
   const patch = configured === renamed ? currentPatch : parsePatch(configured, moduleIndex);
   return editLayoutAndRoutes(configured, patch, { modules: fullEditorDraft.layouts, connections: fullEditorDraft.connections,
-    pages: fullEditorDraft.pages, starred: fullEditorDraft.starred });
+    pages: fullEditorDraft.pages, pageNameCount: fullEditorDraft.pageNameCount, starred: fullEditorDraft.starred });
 }
 
 function editorModel() {
@@ -794,6 +794,7 @@ function renderEditor() {
   $("#full-editor-patch-name").value = fullEditorDraft.patchName;
   $("#full-editor-module-count").textContent = `${model.modules.length} modules`;
   $("#editor-custom-notice").hidden = !currentPatch.modules.some((module) => module.typeId === 250);
+  $("#editor-legacy-notice").hidden = !currentPatch.modules.some((module) => module.legacyFunctionId);
   document.querySelectorAll("[data-editor-view]").forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.editorView === editorView.view)));
   const classic = editorView.view === "classic";
   $("#editor-classic").hidden = !classic;
@@ -893,9 +894,13 @@ const editorActions = {
   }, "Page renamed."),
   addPage: () => editorChange(() => {
     fullEditorDraft.pages.push("");
+    fullEditorDraft.pageNameCount = fullEditorDraft.pages.length;
     editorView.page = fullEditorDraft.pages.length - 1;
   }, "Page added."),
-  removePage: () => editorChange(() => { fullEditorDraft.pages.pop(); }, "Empty page removed."),
+  removePage: () => editorChange(() => {
+    fullEditorDraft.pages.pop();
+    fullEditorDraft.pageNameCount = Math.min(fullEditorDraft.pageNameCount, fullEditorDraft.pages.length);
+  }, "Empty page removed."),
   parameter: (index, name, value) => editorChange(() => {
     fullEditorDraft.settings[index].parameterValues[name] = value;
   }, "Base value updated.", { redraw: false }),

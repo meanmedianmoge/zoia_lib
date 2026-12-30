@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, insertModule } from "../../web/editor.js";
+import { parsePatch } from "../../web/parser.js";
+
+const stock = JSON.parse(readFileSync(new URL("../../web/data/modules.json", import.meta.url)));
+const layouts = JSON.parse(readFileSync(new URL("../../web/data/zoib-layouts.json", import.meta.url)));
+const parse = (buffer) => parsePatch(buffer, stock, layouts);
+const edit = (buffer, patch, updates = {}) => editLayoutAndRoutes(buffer, patch, {
+  modules: patch.modules,
+  connections: patch.connections,
+  pages: patch.pages.map(({ customName }) => customName),
+  ...updates
+});
+
+function insertStock(buffer, page) {
+  return insertModule(buffer, parse(buffer), { typeId: 1, definition: stock[1], page, position: 0 });
+}
+
+function customFixture(functionId, options, parameters) {
+  const buffer = createEmptyPatch();
+  const patch = parse(buffer);
+  const record = insertModule(buffer, patch, {
+    typeId: 250, definition: {}, page: 0, position: 0, optionIndices: [...options, functionId], parameters
+  });
+  new DataView(record).setInt32(patch.sections.connectionCountOffset + 8, 0, true);
+  return record;
+}
+
+test("round-trips sparse and explicitly blank page tables and extends them when named", () => {
+  const empty = createEmptyPatch();
+  const moduleOnLaterPage = insertStock(empty, 2);
+  const patch = parse(moduleOnLaterPage);
+  for (const count of [0, 1, 2, 3]) {
+    const buffer = edit(moduleOnLaterPage, patch, { pages: ["", "", ""], pageNameCount: count });
+    const parsed = parse(buffer);
+    assert.equal(parsed.pages.length, 3);
+    assert.equal(parsed.sections.storedPageCount, count);
+    assert.deepEqual(new Uint8Array(edit(buffer, parsed)), new Uint8Array(buffer));
+
+    const edited = parse(edit(buffer, parsed, { pages: ["", "", "Voices"] }));
+    assert.equal(edited.sections.storedPageCount, 3);
+    assert.equal(edited.pages[2].name, "Voices");
+  }
+  const added = parse(edit(moduleOnLaterPage, patch, { pages: ["", "", "", ""], pageNameCount: 4 }));
+  assert.equal(added.pages.length, 4);
+  assert.equal(added.sections.storedPageCount, 4);
+});
+
+test("retains independent header and trailing colors until a color edit", () => {
+  const buffer = insertStock(createEmptyPatch(), 0);
+  const patch = parse(buffer);
+  const module = patch.modules[0];
+  assert.ok(patch.sections.hasTrailingColors);
+  new DataView(buffer).setInt32(module.headerColorOffset, 3, true);
+  const withDeviceColors = parse(buffer);
+
+  const rename = editModuleConfigurations(buffer, withDeviceColors, [{
+    name: "Audio", page: 0, position: 0, colorId: 1, parameters: [], optionIndices: module.optionIndices
+  }]);
+  assert.equal(parse(rename).modules[0].headerColorId, 3);
+  assert.equal(parse(rename).modules[0].colorId, 1);
+  assert.deepEqual(new Uint8Array(editModuleSettings(buffer, withDeviceColors.modules[0], {
+    colorId: 1, parameters: []
+  })), new Uint8Array(buffer));
+
+  const recolor = editModuleSettings(rename, parse(rename).modules[0], { colorId: 2, parameters: [] });
+  assert.equal(parse(recolor).modules[0].headerColorId, 2);
+  assert.equal(parse(recolor).modules[0].colorId, 2);
+});
+
+test("recognizes Poly Pitch and its conditional gate and pitch outputs", () => {
+  const active = customFixture(16, [5, 3, 6, 0, 0, 1, 0], []);
+  const limited = customFixture(16, [1, 2, 0, 1, 1, 2, 0], []);
+  for (const [buffer, count] of [[active, 13], [limited, 3]]) {
+    const patch = parse(buffer);
+    assert.equal(patch.modules[0].type, "Poly Pitch");
+    assert.equal(patch.modules[0].blocks.length, count);
+    assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
+  }
+});
+
+test("preserves both generations of I/Q and Slope Filter function IDs", () => {
+  for (const [id, name, legacy] of [
+    [15, "I/Q", false], [17, "Slope Filter", false],
+    [17, "I/Q", true], [15, "Slope Filter", true]
+  ]) {
+    const slope = name === "Slope Filter";
+    const buffer = customFixture(id, slope ? [0, 1, 0, 0, 0, 0, 0] : Array(7).fill(0), slope ? [36988] : []);
+    const patch = parse(buffer);
+    assert.equal(patch.modules[0].type, name);
+    assert.equal(patch.modules[0].legacyFunctionId, legacy);
+    assert.equal(parse(edit(buffer, patch)).modules[0].optionIndices[7], id);
+  }
+});

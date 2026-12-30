@@ -1,4 +1,4 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.18.0";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.2";
 
 export const COLORS = {
   1: ["Blue", "#4f6dff"], 2: ["Green", "#56a55d"], 3: ["Red", "#ef4c4c"],
@@ -171,23 +171,30 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
   }
 
   for (const module of modules) {
+    if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength) continue;
     const functionId = module.optionIndices[7];
-    const layout = customLayouts[functionId];
-    if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength || !layout) continue;
-    if (module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
-        layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
-    const blocks = customBlocks(layout, module.optionIndices);
-    const has = (position, type) => blocks.some((block) => block.position === position && block.type.endsWith(type));
-    if (blocks.filter((block) => block.isParam).length !== module.parameterCount ||
-        connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
-          (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
-        starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
-    module.type = layout.name;
-    module.displayName = module.customName || layout.name;
-    module.blocks = blocks;
-    module.customLayout = layout;
-    module.footprint = Math.max(1, blocks.length);
-    blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
+    // ZoiB 2.6.0 swapped the I/Q and Slope Filter IDs. Their saved knob
+    // counts differ, so we can recognize older records without rewriting IDs.
+    const alternate = functionId === 15 ? 17 : functionId === 17 ? 15 : null;
+    for (const candidate of [functionId, alternate]) {
+      const layout = customLayouts[candidate];
+      if (!layout || module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
+          layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
+      const blocks = customBlocks(layout, module.optionIndices);
+      const has = (position, type) => blocks.some((block) => block.position === position && block.type.endsWith(type));
+      if (blocks.filter((block) => block.isParam).length !== module.parameterCount ||
+          connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
+            (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
+          starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
+      module.type = layout.name;
+      module.displayName = module.customName || layout.name;
+      module.blocks = blocks;
+      module.customLayout = layout;
+      module.legacyFunctionId = candidate !== functionId;
+      module.footprint = Math.max(1, blocks.length);
+      blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
+      break;
+    }
   }
   for (const star of starred) {
     const module = modules[star.module];

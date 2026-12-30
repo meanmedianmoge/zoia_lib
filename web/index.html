@@ -272,7 +272,8 @@
             <button class="button secondary" id="editor-review" type="button">Review changes</button>
           </div>
         </div>
-        <p class="editor-custom-notice" id="editor-custom-notice" hidden>Custom ZoiB modules use the bundled offline layouts when they match the saved patch. Use ZoiB firmware to load patches with custom modules.</p>
+        <p class="editor-custom-notice" id="editor-custom-notice" hidden>Offline layouts are available for supported ZoiB 2.6.0 modules. Load custom patches with the matching ZoiB packages.</p>
+        <p class="editor-custom-notice" id="editor-legacy-notice" hidden>This patch uses an older I/Q or Slope Filter ID. Patchwork preserves the saved IDs. Recreate the affected modules and their wiring from a backup before using the patch with ZoiB 2.6.0.</p>
         <div class="editor-workbench" id="editor-classic">
           <aside class="editor-pane editor-catalog-pane">
             <div class="editor-pane-head"><h3>Module catalog</h3></div>
@@ -484,9 +485,9 @@
     </dialog>
 
     <footer class="app-status">
-      <span>Patchwork v0.19.1 · Browser companion to ZOIA Librarian</span>
+      <span>Patchwork v0.19.2 · Browser companion to ZOIA Librarian</span>
       <span>Not affiliated with Empress Effects. <a class="github-link" href="https://github.com/meanmedianmoge/zoia_lib" target="_blank" rel="noreferrer">Source ↗</a></span>
     </footer>
-    <script type="module" src="app.js?v=0.18.0"></script>
+    <script type="module" src="app.js?v=0.19.2"></script>
   </body>
 </html>
