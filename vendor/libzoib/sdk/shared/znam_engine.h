@@ -2,8 +2,8 @@
  *
  * Host: the integer reference, one frame of four lanes for each sample.
  * Blackfin: the same arithmetic on a packed history. A layer gathers its
- * taps from its ring into the L1 window before it runs. Call nam_attach
- * before the first render. */
+ * taps from its ring into the window of struct work before it runs. Set
+ * the pool pointers of struct work before the first render. */
 #include "znam_model.h"
 
 #ifdef __bfin__

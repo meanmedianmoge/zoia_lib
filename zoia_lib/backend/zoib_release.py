@@ -15,7 +15,7 @@ PROJECT = "https://github.com/meanmedianmoge/ZoiB"
 VERSION = "2.5.1"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "176df5ef3d84dda0a485138a2f6cf5762a8714864ef89309a7bac910ff8aa99a"
+RELEASE_SHA256 = "670d53264401a85df6e1762eb867b26d00b11a3559aa5ca7f9194c6b63dff2a1"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,
@@ -39,8 +39,9 @@ class Package:
 REQUIRED = "required"
 MODULE = "modules"
 PEDAL = "pedal-only"
+SYSTEM = "system"
 PACKAGES = {
-    "ZBASE": Package("ZBase", 0xACA94132, REQUIRED, "Module and SD services", "sdcard/zoib"),
+    "ZBASE": Package("ZBase", 0x258399F8, REQUIRED, "Module and SD services", "sdcard/zoib"),
     "MONITOR": Package("Monitor", 0x81CF7B72, REQUIRED, "MIDI communication", "sdcard/zoib"),
     "PATCH": Package("Patch", 0xBCFB888D, REQUIRED, "Live patch editing"),
     "PATCHMID": Package("PatchMid", 0xE9394716, REQUIRED, "Quick refresh and patch transfers over MIDI"),
@@ -51,8 +52,11 @@ PACKAGES = {
     "SYNC_LFO": Package("Sync LFO", 0x37543EE9, MODULE, "Modulation synced to Transport", "sdcard/zoib"),
     "SLOPE": Package("Slope Filter", 0x1C0B9E09, MODULE, "Low-pass or high-pass filter · Preview"),
     "IQ": Package("I/Q", 0xCAE93B6C, MODULE, "90° phase splitter · Experimental"),
-    "NAM": Package("NAM", 0x78E7D2C0, PEDAL, "Needs a separate .ZNA model · Preview"),
-    "CONV": Package("IR Room", 0x5CAA3B8E, PEDAL, "Needs a compiled .ZIR impulse response · Experimental"),
+    # System experiments, pinned for identification only. Installation is manual.
+    "POWF": Package("POWF", 0x53F1BF5E, SYSTEM, "Experimental power function cache"),
+    "SRAM": Package("SRAM", 0xA824C1C4, SYSTEM, "Experimental fast memory"),
+    "NAM": Package("NAM", 0x44BE28E2, PEDAL, "Needs a separate .ZNA model · Preview"),
+    "CONV": Package("IR Room", 0x73D8821B, PEDAL, "Needs a compiled .ZIR impulse response · Experimental"),
 }
 REQUIRED_PACKAGES = {name: pkg.crc for name, pkg in PACKAGES.items() if pkg.group == REQUIRED}
 EXTRAS = {name: pkg for name, pkg in PACKAGES.items() if pkg.group in (MODULE, PEDAL)}
@@ -166,6 +170,15 @@ def check_module_files(root, ids):
     if ids.difference(MODULE_PACKAGES):
         issues.append("Unknown module IDs need to be checked manually.")
     return issues
+
+
+def package_detail(name, crc):
+    detail = f"{name} · CRC {crc:08x}"
+    package = PACKAGES.get(name)
+    if package and package.group == SYSTEM:
+        match = "matches" if crc == package.crc else "differs from"
+        detail += f" · {package.description} · {match} ZoiB {VERSION} · manual install"
+    return detail
 
 
 def package_path(name):

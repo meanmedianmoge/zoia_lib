@@ -374,6 +374,23 @@ class TestSetupPanel(unittest.TestCase):
         self.assertFalse(self.tab.extras_button.isEnabled())
         self.assertEqual(self.tab.active_extras.text(), "—")
 
+    def test_system_packages_are_identified_but_installed_manually(self):
+        self.info.packages.update(POWF=release.PACKAGES["POWF"].crc, SRAM=0)
+        self.tab._show_device_info(self.info)
+        self.tab._show_setup_status("")
+        self.assertIn("Ready", self.tab.setup_status.text())
+        details = self.tab.active_extras.toolTip().splitlines()
+        self.assertTrue(any("POWF" in line and "matches ZoiB" in line for line in details))
+        self.assertTrue(any("SRAM" in line and "differs from ZoiB" in line for line in details))
+        dialog = midi.ExtrasDialog(self.tab, self.info)
+        self.addCleanup(dialog.close)
+        for name in ("POWF", "SRAM"):
+            self.assertNotIn(name, dialog.choices)
+            self.assertNotIn(name, release.REQUIRED_PACKAGES)
+            request = midi.zoib_packages.PackageInstall(self.info, None, extras=(name,))
+            with self.assertRaises(ValueError):
+                request.targets()
+
     def test_extras_dialog_requires_opt_in_and_limits_temporary_loading(self):
         self.info.packages.update(SLOPE=123, TRANSPRT=release.EXTRAS["TRANSPRT"].crc)
         dialog = midi.ExtrasDialog(self.tab, self.info)

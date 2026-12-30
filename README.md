@@ -179,10 +179,20 @@ MIDI round trip. Librarian still checks the active patch before writing.
 To update from 2.5.0 or the original 2.5.1 build, choose **Getting Started** in **Live Editor**.
 Download the release or choose **Open ZIP…** to use a local copy of
 `zoib-v2.5.1.zip`. Then choose **Install Required… → Install on SD**.
-For a manual update, save edits, power off, back up the card and replace
-`/ZOIB/patch.zpk` from `extras/`. From 2.5.0, also replace `patchmid.zpk`.
-Reboot and click **Check Again**. The bootloader and firmware image are
-unchanged. Before updating optional IR Room, compile your WAVs with
+For a manual update, save edits, power off and back up the card. Copy the
+six required `.zpk` files from the guide’s prepared `sdcard/zoib/` folder
+to `/ZOIB/`. This includes the ZBase patch recall fix. Reboot and click
+**Check Again**. The bootloader and firmware image are unchanged.
+
+The latest ZIP adds [POWF](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/powf.md),
+an experimental cache for repeated power calculations. If you already use
+the SRAM build, no required packages changed. POWF and
+[SRAM](https://github.com/meanmedianmoge/ZoiB/blob/2.5.1/doc/packages/sram.md)
+are manual installs from `extras/` in the original ZIP. Read the precautions
+before testing. Hover over **Extras** in Live Editor to check active versions.
+
+Use the matching NAM and IR Room packages if you use those effects.
+Before updating optional IR Room, compile your WAVs with
 `zoib ir compile hall.wav HALL.ZIR` and copy the .ZIR files to `/ZOIB/`
 using the original filename stems.
 

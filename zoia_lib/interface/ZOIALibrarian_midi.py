@@ -27,7 +27,7 @@ from zoia_lib.backend.patch_binary import PatchBinary, custom_function_ids
 from zoia_lib.backend.zoib import (
     DeviceBusy, PatchSendError, ZoibMeter, read_active_status, read_device_info, read_editor_patch, send_patch,
 )
-from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION, module_conflicts
+from zoia_lib.backend.zoib_release import REQUIRED_PACKAGES, VERSION as ZOIB_VERSION, module_conflicts, package_detail
 from zoia_lib.interface.ZOIALibrarian_guide import LiveEditorGuide
 from zoia_lib.interface.ZOIALibrarian_packages import ExtrasDialog
 
@@ -593,7 +593,7 @@ class LiveEditorTab(QWidget):
         for label, names in ((self.packages, required), (self.active_extras, extras)):
             active = "Active · " + ", ".join(names) if names else "None active"
             label.setText("Unavailable" if info.inventory_error else active)
-            label.setToolTip("\n".join(f"{name} · CRC {info.packages[name]:08x}" for name in names))
+            label.setToolTip("\n".join(package_detail(name, info.packages[name]) for name in names))
 
     def _show_setup_status(self, error):
         info = self.device_info

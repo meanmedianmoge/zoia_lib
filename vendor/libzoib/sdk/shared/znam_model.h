@@ -27,7 +27,7 @@ struct layer {
 };
 ZOIB_ASSERT(sizeof(struct row)==28, nam_asm_layout);
 
-#ifdef __bfin__
+#if defined(__bfin__) || defined(ZNAM_TEST_POOLS)
 #include "znam_l1.h"
 /* History is a packed stream: six bytes for each frame (h0,h1,h2). A ring
  * holds the bytes of its lag, rounded up to a word. TAIL rings are shorter
@@ -35,11 +35,24 @@ ZOIB_ASSERT(sizeof(struct row)==28, nam_asm_layout);
  * blocks, not the whole lag.
  *
  * One SDRAM cache line costs about 77 cycles to fill; PREFETCH does not
- * hide it. Histories go to L1 in the order of bus time saved for each
- * byte. Four far rings do not fit: they stay in SDRAM. */
+ * hide it. In each audio block a RING layer reads its whole ring and
+ * writes one block; a FAR layer reads five blocks and writes one. Bus
+ * bytes for each ring byte: 512-byte RING 1.75, 1232-byte RING 1.31,
+ * 3032-byte FAR 0.76, 7172-byte FAR 0.32. TAIL rings sit in aux and layer
+ * 15 in work. The eight FAST rings follow in that rank, one fast allocation
+ * each; equal ranks go by layer. The three 7172-byte rings and layer 21
+ * stay in SDRAM. */
 enum { TAIL, RING, FAR, BLOCK_BYTES = 6*BLOCK, COOK = 1290 };
-enum pool { AUX, WORK, BANK, SDRAM, POOLS };
-enum { AUX_RINGS = 1092, WORK_RINGS = 1092, BANK_RINGS = 11296, SD_RINGS = 24548 };
+enum { FAST_RINGS = 8 };
+enum pool { AUX, WORK, SDRAM, FAST, POOLS = FAST+FAST_RINGS };
+enum { AUX_RINGS = 1092, WORK_RINGS = 1092, SD_RINGS = 24548 };
+/* nam_copy reads two words past its source. Each block that ends in a ring
+ * gets that much more: a heap can end at the end of L1 data B. */
+enum { COPY_PAD = 8 };
+/* The layer and the bytes of each FAST ring, most bus time saved first. */
+static const struct { uint8_t layer; uint16_t bytes; } nam_fast[FAST_RINGS] = {
+    {3, 512}, {10, 512}, {19, 512}, {4, 1232}, {11, 1232}, {20, 1232}, {5, 3032}, {12, 3032}
+};
 struct plan {
     uint16_t cook, ring, bytes;     /* word offset, byte offset, ring length */
     uint8_t mono, mix;              /* word offsets of the second and third stream */
@@ -52,7 +65,8 @@ struct model {
     struct plan plan[LAYERS];
     uint32_t cook[COOK];
 };
-/* aux fits the L1 scratchpad heap. work needs L1 data A. bank is L1 too. */
+/* Each block of struct work, struct aux and the FAST rings is one fast
+ * allocation. A block that gets SDRAM runs from SDRAM, more slowly. */
 struct aux {
     uint8_t rings[AUX_RINGS];
     int16_t head[15][4];
@@ -66,22 +80,14 @@ struct work {
     uint32_t win[587];
     uint8_t rings[WORK_RINGS];
 };
-struct bank { uint8_t ring[BANK_RINGS]; };
+#ifdef __bfin__
 #define NAM_AT(field) __builtin_offsetof(struct work, field)
 ZOIB_ASSERT(NAM_AT(scratch) == NAM_HOT && NAM_AT(cur) == NAM_CUR && NAM_AT(aout) == NAM_AOUT &&
             NAM_AT(skab) == NAM_SKAB && NAM_AT(skc) == NAM_SKC && NAM_AT(dry) == NAM_DRY &&
             NAM_AT(win) == NAM_WIN && NAM_AT(rings) == NAM_RINGS &&
-            sizeof(struct work) == NAM_WORK, nam_l1_layout);
+            sizeof(struct work) == NAM_WORK, nam_work_layout);
+#endif
 struct history { uint8_t ring[SD_RINGS+16]; };
-
-/* Zero aux, bank and history first. They hold all state between blocks. */
-static inline void nam_attach(struct work *w, struct aux *a, struct bank *b, struct history *h)
-{
-    w->pool[AUX] = a->rings;
-    w->pool[WORK] = w->rings;
-    w->pool[BANK] = b->ring;
-    w->pool[SDRAM] = h->ring;
-}
 #else
 struct model {
     const struct nam_file *file;
@@ -102,8 +108,10 @@ static inline zoib_result nam_schedule(struct model *m)
     static const int dilation[LAYERS] = {1,3,7,17,41,101,239, 1,3,7,17,41,101,239,
                                          1,13, 1,3,7,17,41,101,239};
     int offset = 0, ring = 0;
-#ifdef __bfin__
-    int used[POOLS] = {0};
+#if defined(__bfin__) || defined(ZNAM_TEST_POOLS)
+    int used[POOLS] = {0}, fast[LAYERS];
+    for (int i = 0; i < LAYERS; ++i) fast[i] = SDRAM;
+    for (int k = 0; k < FAST_RINGS; ++k) fast[nam_fast[k].layer] = FAST+k;
 #endif
     for (int i = 0; i < LAYERS; ++i) {
         int taps = (i == 14 || i == 15) ? 15 : 6;
@@ -111,14 +119,14 @@ static inline zoib_result nam_schedule(struct model *m)
         m->layers[i] = (struct layer){offset, ring, blocks, taps, dilation[i], 0, 0};
         ring += blocks*BLOCK;
         offset += 3*taps*4;
-#ifdef __bfin__
+#if defined(__bfin__) || defined(ZNAM_TEST_POOLS)
         /* A far layer uses a window stride of 65 frames: odd, as each real
          * dilation is, so that the packed tap layouts alternate. */
         int d = dilation[i], s6 = 6*(d < BLOCK ? d : 65), old = taps-1;
         struct plan *p = m->plan+i;
         p->bytes = 6*lag + 2*(lag&1);
         p->kind = d > BLOCK ? FAR : p->bytes < BLOCK_BYTES ? TAIL : RING;
-        p->pool = p->kind == TAIL ? AUX : i == 15 ? WORK : d == 239 || i == 21 ? SDRAM : BANK;
+        p->pool = p->kind == TAIL ? AUX : i == 15 ? WORK : fast[i];
         p->ring = used[p->pool];
         used[p->pool] += p->bytes;
         p->geo[0] = old*s6 + 2*(old&1);
@@ -127,9 +135,11 @@ static inline zoib_result nam_schedule(struct model *m)
         p->geo[3] = (old&1 ? 4 : 2) - (old-1)*s6;
 #endif
     }
-#ifdef __bfin__
-    if (used[AUX] != AUX_RINGS || used[WORK] != WORK_RINGS || used[BANK] != BANK_RINGS ||
-        used[SDRAM] != SD_RINGS) return ZOIB_EGUARD;
+#if defined(__bfin__) || defined(ZNAM_TEST_POOLS)
+    if (used[AUX] != AUX_RINGS || used[WORK] != WORK_RINGS || used[SDRAM] != SD_RINGS)
+        return ZOIB_EGUARD;
+    for (int k = 0; k < FAST_RINGS; ++k)
+        if (used[FAST+k] != nam_fast[k].bytes) return ZOIB_EGUARD;
 #endif
     return offset == 156*3*4 && ring == HISTORY ? ZOIB_OK : ZOIB_EGUARD;
 }

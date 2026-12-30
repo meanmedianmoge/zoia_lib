@@ -296,8 +296,9 @@ ZOIB_API void zoib_patch_destroy(zoib_patch *);
 
 /* Use the ports returned by zoib_patch_graph(). All indices start at zero.
  * page 0..63, key 0..39 across eight columns then down. Special ports can
- * have page 127, key 0..43. key is the module's FIRST key, not the position
- * of the jack. jack is its file index (0..127), not a visible ordinal. */
+ * use page 127, keys 0..43. Euroburo also uses keys 44..58 on page 127
+ * for its fixed audio, CV and control modules. key is the module's first
+ * key. jack is its file index (0..127), independent of visible order. */
 struct zoib_port { uint8_t page, key, jack; };
 
 /* cable=0: first is a CV input, second unused. value is the base knob

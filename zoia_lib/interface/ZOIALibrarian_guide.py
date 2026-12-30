@@ -18,7 +18,7 @@ from zoia_lib.backend import zoib, zoib_release as release
 DOCS = f"{release.PROJECT}/blob/{release.VERSION}/doc"
 LIBRARIAN = "https://github.com/meanmedianmoge/zoia_lib#live-editor-and-midi-test"
 DOWNLOAD_LABEL = f"Download and prepare ZoiB {release.VERSION}…"
-MAX_DOWNLOAD = 2 * 1024 * 1024  # The pinned ZIP is just under 1 MB.
+MAX_DOWNLOAD = 2 * 1024 * 1024
 
 
 def computer_check():
@@ -56,6 +56,9 @@ def firmware_page():
     bootloader and six required Live Editor packages. <b>Show Extras</b> opens the
     separate <b>optional</b> folder. The original ZIP stays alongside both folders.
     MIDI installs read that ZIP directly and verify it again before use.</p>
+    <p><a href="{DOCS}/packages/powf.md">POWF</a> and <a href="{DOCS}/packages/sram.md">SRAM</a>
+    are experimental. For manual installation, choose <b>Show Download Folder</b> and open
+    <b>extras/</b> in the original ZIP. Read the precautions before testing.</p>
     <p><a href="{release.PROJECT}/releases/tag/{release.VERSION}">Release notes and ZIP</a>
     &nbsp; · &nbsp; <a href="{DOCS}/README.md">ZoiB manual</a>
     &nbsp; · &nbsp; <a href="{LIBRARIAN}">Librarian setup</a></p>
@@ -64,10 +67,11 @@ def firmware_page():
 
 SD_CARD = f"""
 <h2>Install from a FAT32 SD card</h2>
-<p><b>Updating from 2.5.0?</b> Only <b>patch.zpk</b> and <b>patchmid.zpk</b>
-changed on the device. Use <b>Install Required…</b> or save your edits, power off
-and replace those two files in <b>/ZOIB/</b> on the card. Reboot and click
-<b>Check Again</b>. Leave the firmware and bootloader in place.</p>
+<p><b>Updating from 2.5.0 or an earlier 2.5.1 ZIP?</b> Download the current ZIP.
+Save your edits and back up the card. Use <b>Install Required… → Install on SD</b>
+to update changed packages, including ZBase. Reboot and click <b>Check Again</b>.
+The firmware and bootloader are unchanged. If you already have the SRAM build,
+only the optional POWF package is new.</p>
 <p><b>Already running the matching ZoiB firmware?</b> Keep the firmware image off the card.
 Try <b>Install Required…</b> over MIDI in step 3. For a manual update, follow the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>,
 check the <a href="{DOCS}/packages/patchmid.md">patch services</a> in step 2 below and reboot.</p>
