@@ -1055,3 +1055,16 @@ dialog h2, .patch-dialog-body h2 { font-size: 20px; letter-spacing: normal; }
   .library-table-head { display: none; }
   .workspace-actions .button { flex: 0 0 auto; }
 }
+
+.editor-wire { pointer-events: none; }
+.editor-arrow.signal-audio { fill: #b35b1b; }
+.editor-arrow.signal-cv { fill: #0f7779; }
+.editor-arrow.signal-unknown { fill: #777; }
+.editor-wire-hit { fill: none; stroke: transparent; stroke-width: 14px; pointer-events: stroke; cursor: pointer; }
+.editor-cable:focus { outline: none; }
+.editor-cable:hover .editor-wire, .editor-cable:focus-visible .editor-wire, .editor-wire.selected { stroke-width: 5; }
+.editor-cable:focus-visible .editor-wire { filter: drop-shadow(0 0 2px #245e9b); }
+.editor-block-choices { width: min(620px, 92vw); }
+.editor-block-choice-list { display: grid; gap: 5px; max-height: 60vh; overflow: auto; margin: 8px 0; }
+.editor-block-choice-list button { padding: 6px 9px; text-align: left; border: 1px solid var(--line); background: var(--chrome-raised); cursor: pointer; }
+.editor-block-choice-list button:hover { background: var(--selected); }

@@ -1,4 +1,4 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.3";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.4";
 
 const LEGACY_FUNCTION_IDS = {
   15: [192], // Old Slope Filter, now I/Q.

@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.3";
-import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.3";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.3";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.3";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.3";
-import { createZip, readZip } from "./zip.js?v=0.19.3";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.4";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.4";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.4";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.4";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.4";
+import { createZip, readZip } from "./zip.js?v=0.19.4";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.3";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.4";
 
-const ASSET_VERSION = "0.19.3";
+const ASSET_VERSION = "0.19.4";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -597,7 +597,7 @@ async function showFullEditor() {
   editorRedo = [];
   editorBaseline = editorModel();
   editorView = { view: "classic", routing: "Matrix", page: 0, padModule: null, blockSignal: "all",
-    matrixSignal: "cv", matrixQuery: "", matrixRow: 0, matrixColumn: 0, source: "", target: "", strength: 100 };
+    blockConnections: false, routeIndex: null, matrixSignal: "cv", matrixQuery: "", matrixRow: 0, matrixColumn: 0, source: "", target: "", strength: 100 };
   fullEditorSelected = Math.max(0, Math.min(fullEditorSelected, currentPatch.modules.length - 1));
   elements.workspace.hidden = true;
   elements.patchEditor.hidden = false;
@@ -765,10 +765,12 @@ function updateEditorHistory() {
 
 function shiftEditorHistory(from, to, message) {
   if (!from.length || editorBusy) return;
-  to.push(editorSnapshot());
+  const previous = editorSnapshot();
+  to.push(previous);
   restoreEditor(from.pop());
   editorView.padModule = null;
-  editorView.source = editorView.target = "";
+  editorView.routeIndex = null;
+  if (editorView.view !== "block" || previous.patch !== currentPatch) editorView.source = editorView.target = "";
   $("#full-editor-status").textContent = message;
   renderEditor();
 }
@@ -904,10 +906,13 @@ const editorActions = {
   parameter: (index, name, value) => editorChange(() => {
     fullEditorDraft.settings[index].parameterValues[name] = value;
   }, "Base value updated.", { redraw: false }),
-  removeRoute: (index) => editorChange(() => { fullEditorDraft.connections.splice(index, 1); }, "Connection removed."),
-  strength: (index, value) => editorChange(() => {
+  removeRoute: (index) => editorChange(() => {
+    fullEditorDraft.connections.splice(index, 1);
+    editorView.routeIndex = null;
+  }, "Connection removed."),
+  strength: (index, value, options) => editorChange(() => {
     fullEditorDraft.connections[index].strengthRaw = Math.round(value * 100);
-  }, "Connection strength updated."),
+  }, "Connection strength updated.", options),
   jack: (point) => {
     const own = point.direction === "out" ? "source" : "target";
     const other = editorModel().points.find((candidate) => candidate.key === editorView[own === "source" ? "target" : "source"]);
