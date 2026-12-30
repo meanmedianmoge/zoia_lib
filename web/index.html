@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=0.17.0">
+    <link rel="stylesheet" href="styles.css?v=0.18.0">
   </head>
   <body>
     <header class="topbar">
@@ -26,7 +26,7 @@
 
     <main>
       <section class="hero" id="hero">
-        <div class="eyebrow">Browser experiment · v0.17</div>
+        <div class="eyebrow">Browser experiment · v0.18</div>
         <h1>See what’s inside<br><em>your sound.</em></h1>
         <p class="hero-copy">A lightweight patch inspector for the Empress Effects ZOIA. No install, no account, and your files never leave this browser.</p>
 
@@ -41,6 +41,7 @@
         </div>
 
         <div class="demo-row">
+          <button class="button secondary" id="new-patch-button" type="button">New patch</button>
           <button class="text-button" id="demo-button" type="button">Try the included demo patch <span>→</span></button>
           <span>Works in modern desktop and mobile browsers</span>
         </div>
@@ -267,20 +268,40 @@
           </div>
           <label class="patch-title-field"><span>Patch name</span><input id="full-editor-patch-name" maxlength="16"></label>
         </header>
-        <div class="editor-workbench">
+        <div class="editor-toolbar">
+          <nav aria-label="Editor views" id="editor-tabs">
+            <button type="button" data-editor-view="classic" aria-pressed="true">Classic</button>
+            <button type="button" data-editor-view="block" aria-pressed="false">Block</button>
+            <button type="button" data-editor-view="rack" aria-pressed="false">Rack</button>
+            <button type="button" data-editor-view="pads" aria-pressed="false">Pads</button>
+            <button type="button" data-editor-view="routing" aria-pressed="false">Routing</button>
+          </nav>
+          <div class="editor-actions">
+            <button class="button secondary" id="editor-undo" type="button">Undo</button>
+            <button class="button secondary" id="editor-redo" type="button">Redo</button>
+            <button class="button secondary" id="editor-review" type="button">Review changes</button>
+          </div>
+        </div>
+        <p class="editor-custom-notice" id="editor-custom-notice" hidden>Custom ZoiB modules use the bundled offline layouts when they match the saved patch. Use ZoiB firmware to load patches with custom modules.</p>
+        <div class="editor-workbench" id="editor-classic">
           <aside class="editor-pane editor-catalog-pane">
-            <div class="editor-pane-head"><span class="editor-step">01</span><div><span class="section-label">Available modules</span><h3>Catalog</h3></div></div>
+            <div class="editor-pane-head"><div><span class="section-label">Available modules</span><h3>Catalog</h3></div></div>
             <label class="editor-search"><span>⌕</span><input id="full-editor-catalog-search" type="search" placeholder="Search module types…"></label>
             <div class="full-editor-list catalog-list" id="full-editor-catalog"></div>
             <p class="editor-pane-note">Select a module type to add it at the next open grid position.</p>
           </aside>
           <section class="editor-pane editor-patch-pane">
-            <div class="editor-pane-head"><span class="editor-step">02</span><div><span class="section-label">Patch modules</span><h3 id="full-editor-module-count">Modules</h3></div></div>
+            <div class="editor-pane-head"><div><span class="section-label">Patch modules</span><h3 id="full-editor-module-count">Modules</h3></div></div>
             <label class="editor-search"><span>⌕</span><input id="full-editor-module-search" type="search" placeholder="Find in this patch…"></label>
             <div class="full-editor-list patch-module-list" id="full-editor-modules"></div>
+            <div class="module-list-actions">
+              <button type="button" id="editor-module-up" aria-label="Move module up">↑</button>
+              <button type="button" id="editor-module-down" aria-label="Move module down">↓</button>
+              <button type="button" id="editor-module-remove">Remove selected</button>
+            </div>
           </section>
           <section class="editor-pane editor-inspector-pane">
-            <div class="editor-pane-head"><span class="editor-step">03</span><div><span class="section-label">Module details</span><h3 id="full-editor-module-title">Select a module</h3></div></div>
+            <div class="editor-pane-head"><div><span class="section-label">Module details</span><h3 id="full-editor-module-title">Select a module</h3></div></div>
             <div class="full-editor-empty" id="full-editor-empty">Choose a patch module to edit its name, placement, parameters, and routes.</div>
             <div class="full-editor-details" id="full-editor-details" hidden>
               <div class="editor-field-grid">
@@ -291,11 +312,19 @@
               </div>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Module options</span><span id="full-editor-option-count"></span></div><div class="insert-option-list full-editor-options" id="full-editor-options"></div></section>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Saved parameters</span><span id="full-editor-parameter-count"></span></div><div class="module-parameter-editor" id="full-editor-parameters"></div></section>
-              <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Connections</span><span id="full-editor-route-count"></span></div><div class="full-route-builder"><select id="full-route-direction" aria-label="Route direction"><option value="out">This module →</option><option value="in">→ This module</option></select><select id="full-route-other" aria-label="Other module"></select><input id="full-route-source-block" type="number" min="0" max="255" value="0" aria-label="Source block"><input id="full-route-destination-block" type="number" min="0" max="255" value="0" aria-label="Destination block"><input id="full-route-strength" type="number" min="-200" max="200" step="0.01" value="100" aria-label="Strength percent"><button class="button secondary" id="full-add-route" type="button">Add</button></div><div class="full-route-list" id="full-editor-routes"></div></section>
+              <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Connections</span><span id="full-editor-route-count"></span></div><div class="full-route-builder"><select id="full-route-direction" aria-label="Route direction"><option value="out">This module →</option><option value="in">→ This module</option></select><select id="full-route-other" aria-label="Other module"></select><select id="full-route-source-block" aria-label="Source jack"></select><select id="full-route-destination-block" aria-label="Destination jack"></select><input id="full-route-strength" type="number" min="-200" max="200" step="0.01" value="100" aria-label="Strength percent"><button class="button secondary" id="full-add-route" type="button">Add</button></div><div class="full-route-list" id="full-editor-routes"></div></section>
             </div>
           </section>
         </div>
-        <footer class="patch-editor-footer"><span id="full-editor-status">Changes stay in a draft until you save.</span><div><button class="button secondary" id="full-editor-export" type="button">Export current .bin</button><button class="button primary" id="full-editor-save" type="button">Save all changes</button></div></footer>
+        <section class="editor-view" id="editor-alternate" hidden></section>
+        <dialog class="edit-review" id="editor-review-dialog">
+          <form method="dialog">
+            <h2>Review changes</h2>
+            <ul id="editor-review-list"></ul>
+            <button class="button secondary" type="submit">Close</button>
+          </form>
+        </dialog>
+        <footer class="patch-editor-footer"><span id="full-editor-status" role="status">Changes stay in a draft until you save.</span><div><button class="button secondary" id="full-editor-export" type="button">Export draft .bin</button><button class="button primary" id="full-editor-save" type="button">Save all changes</button></div></footer>
       </section>
 
       <section class="error-card" id="error-card" hidden role="alert">
@@ -413,7 +442,7 @@
         </div>
         <div class="name-editor-footer">
           <span id="name-editor-status">Applying an edit creates a snapshot of the original.</span>
-          <div><button class="button secondary" id="export-edited-patch" type="button">Export current .bin</button><button class="button primary" type="submit">Apply changes</button></div>
+          <div><button class="button secondary" id="export-edited-patch" type="button">Export draft .bin</button><button class="button primary" type="submit">Apply changes</button></div>
         </div>
       </form>
     </dialog>
@@ -468,6 +497,6 @@
       <span>Experimental web companion to ZOIA Librarian.</span>
       <span>Not affiliated with Empress Effects.</span>
     </footer>
-    <script type="module" src="app.js?v=0.17.0"></script>
+    <script type="module" src="app.js?v=0.18.0"></script>
   </body>
 </html>

@@ -79,3 +79,18 @@ export function defaultParameterRaw(definition, blocks) {
     return Math.max(0, Math.min(65535, Math.round(normalized * 65535)));
   });
 }
+
+export function blockPositions(block) {
+  return Array.isArray(block.position) ? block.position : [block.position];
+}
+
+export function blockHasPosition(block, position) {
+  return blockPositions(block).includes(position);
+}
+
+export function customBlocks(layout, options) {
+  return layout.jacks.flatMap((jack, position) => {
+    if (jack.mask && !(jack.mask & (1 << options[jack.when]))) return [];
+    return [{ ...jack, label: jack.name, name: `${jack.name} [${position}]`, position, isParam: jack.type === "cv_in" }];
+  });
+}

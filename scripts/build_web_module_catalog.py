@@ -32,6 +32,7 @@ def main():
             "blocks": blocks,
         }
     TARGET.write_text(json.dumps(catalog, separators=(",", ":")) + "\n")
+    TARGET.with_name("zoib-layouts.json").write_text(SOURCE.with_name("ZoiBLayouts.json").read_text())
 
 
 if __name__ == "__main__":

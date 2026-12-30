@@ -1,11 +1,13 @@
-import { parsePatch } from "./parser.js?v=0.17.0";
-import { editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.17.0";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.17.0";
-import { configuredBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.17.0";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.17.0";
-import { createZip, readZip } from "./zip.js?v=0.17.0";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.18.0";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.18.0";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.18.0";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.18.0";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.18.0";
+import { createZip, readZip } from "./zip.js?v=0.18.0";
 
-const ASSET_VERSION = "0.17.0";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.18.0";
+
+const ASSET_VERSION = "0.18.0";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -24,6 +26,7 @@ const elements = {
 };
 
 let moduleIndex;
+let customLayouts;
 let currentPatch;
 let currentFileName = "patch.bin";
 let currentBuffer;
@@ -47,11 +50,24 @@ let fullEditorDraft;
 let fullEditorSelected = 0;
 let fullEditorOriginal;
 let pendingModuleInsert;
+let editorView;
+let editorUndo = [];
+let editorRedo = [];
+let editorBaseline;
+let editorBusy = false;
+
+function parsePatch(buffer, index) {
+  return decodePatch(buffer, index, customLayouts);
+}
 
 async function getModuleIndex() {
   if (!moduleIndex) {
-    const response = await fetch(`./data/modules.json?v=${ASSET_VERSION}`);
-    if (!response.ok) throw new Error("The module catalog could not be loaded.");
+    const [response, layouts] = await Promise.all([
+      fetch(`./data/modules.json?v=${ASSET_VERSION}`),
+      fetch(`./data/zoib-layouts.json?v=${ASSET_VERSION}`)
+    ]);
+    if (!response.ok || !layouts.ok) throw new Error("The module catalog could not be loaded.");
+    customLayouts = await layouts.json();
     moduleIndex = await response.json();
   }
   return moduleIndex;
@@ -558,15 +574,13 @@ function exportCurrentPatch() {
   link.click(); URL.revokeObjectURL(link.href);
 }
 
-const EDITOR_COLORS = [
-  [1, "Blue"], [2, "Green"], [3, "Red"], [4, "Yellow"], [5, "Aqua"],
-  [6, "Magenta"], [7, "White"], [8, "Orange"], [9, "Lima"], [10, "Surf"],
-  [11, "Sky"], [12, "Purple"], [13, "Pink"], [14, "Peach"], [15, "Mango"]
-];
+const EDITOR_COLORS = Object.entries(COLORS).map(([id, [name]]) => [Number(id), name]);
 
 function createFullEditorDraft() {
   return {
     patchName: currentPatch.name,
+    pages: currentPatch.pages.map((page) => page.customName),
+    starred: currentPatch.starred.map(({ module, block, midiCc }) => ({ module, block, midiCc })),
     names: currentPatch.modules.map((module) => module.customName),
     settings: currentPatch.modules.map((module) => ({ colorId: module.colorId, headerColorId: module.headerColorId, optionIndices: [...module.optionIndices], parameterValues: Object.fromEntries(module.parameters.map((parameter) => [parameter.name, parameter.raw])) })),
     layouts: currentPatch.modules.map((module) => ({ page: module.page, position: module.position })),
@@ -578,13 +592,17 @@ async function showFullEditor() {
   if (!currentPatch) return;
   fullEditorOriginal = { patch: currentPatch, buffer: currentBuffer };
   fullEditorDraft = createFullEditorDraft();
-  fullEditorSelected = Math.min(fullEditorSelected, currentPatch.modules.length - 1);
+  editorUndo = [];
+  editorRedo = [];
+  editorBaseline = editorModel();
+  editorView = { view: "classic", routing: "Matrix", page: 0, padModule: null, blockSignal: "all",
+    matrixSignal: "cv", matrixQuery: "", matrixRow: 0, matrixColumn: 0, source: "", target: "", strength: 100 };
+  fullEditorSelected = Math.max(0, Math.min(fullEditorSelected, currentPatch.modules.length - 1));
   elements.workspace.hidden = true;
   elements.patchEditor.hidden = false;
   $("#patch-editor-title").textContent = currentFileName;
-  $("#full-editor-patch-name").value = fullEditorDraft.patchName;
-  $("#full-editor-module-count").textContent = `${currentPatch.modules.length} modules`;
-  renderFullCatalog(); renderFullModuleList(); renderFullInspector();
+  renderFullCatalog();
+  renderEditor();
   $("#full-editor-status").textContent = "Changes stay in a draft until you save.";
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -592,13 +610,27 @@ async function showFullEditor() {
 function renderFullCatalog() {
   const query = $("#full-editor-catalog-search").value.trim().toLowerCase();
   const items = Object.entries(moduleIndex || {}).filter(([, module]) => `${module.name} ${module.category}`.toLowerCase().includes(query));
-  $("#full-editor-catalog").replaceChildren(...items.map(([id, module]) => {
+  const categories = new Map();
+  for (const item of items) {
+    const category = item[1].category;
+    if (!categories.has(category)) categories.set(category, []);
+    categories.get(category).push(item);
+  }
+  const rows = ([id, module]) => {
     const row = document.createElement("button"); row.type = "button"; row.className = "catalog-item";
     row.innerHTML = `<i></i><span><strong></strong><small></small></span><small></small>`;
     row.querySelector("strong").textContent = module.name; row.querySelector("span small").textContent = module.category;
     row.querySelector(":scope > small").textContent = "+ Add"; row.title = `Add ${module.name} to this patch`;
     row.addEventListener("click", () => openModuleInsert(Number(id), module));
     return row;
+  };
+  $("#full-editor-catalog").replaceChildren(...[...categories.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([category, modules]) => {
+    const group = document.createElement("details");
+    group.open = Boolean(query);
+    const title = document.createElement("summary");
+    title.textContent = category;
+    group.append(title, ...modules.map(rows));
+    return group;
   }));
 }
 
@@ -632,65 +664,253 @@ function openModuleInsert(typeId, definition) {
   $("#insert-module-options").replaceChildren(...optionRows); refreshInsertSummary(); $("#insert-module-dialog").showModal();
 }
 
+function editorDefinition(module) {
+  return module.customLayout ? { options: Object.fromEntries(module.customLayout.options) } : moduleIndex[String(module.typeId)] || {};
+}
+
+function editorBlocks(module, options) {
+  if (module.customLayout) return customBlocks(module.customLayout, options);
+  return moduleIndex[String(module.typeId)] ? configuredBlocks(module.typeId, editorDefinition(module), options) : module.blocks;
+}
+
+function editorFootprint(module, blocks) {
+  return Math.max(1, new Set(blocks.flatMap((block) => block.position)).size || module.footprint);
+}
+
 function materializeFullEditorDraft() {
-  captureFullInspector(); fullEditorDraft.patchName = $("#full-editor-patch-name").value;
-  let editedBuffer = editPatchNames(currentBuffer, currentPatch, { patchName: fullEditorDraft.patchName, pages: currentPatch.pages.map((page) => page.name), modules: fullEditorDraft.names });
+  const renamed = editPatchNames(currentBuffer, currentPatch, { patchName: fullEditorDraft.patchName, pages: [], modules: [] });
   const configurations = currentPatch.modules.map((module, index) => {
-    const definition = moduleIndex[String(module.typeId)] || {}; const setting = fullEditorDraft.settings[index];
-    const blocks = configuredBlocks(module.typeId, definition, setting.optionIndices);
-    const defaults = defaultParameterRaw(definition, blocks);
-    return { name: fullEditorDraft.names[index], colorId: setting.colorId, headerColorId: setting.colorId === module.colorId ? setting.headerColorId : setting.colorId, optionIndices: setting.optionIndices, page: fullEditorDraft.layouts[index].page, position: fullEditorDraft.layouts[index].position, parameters: blocks.filter((block) => block.isParam).map((block, parameterIndex) => setting.parameterValues[block.name] ?? defaults[parameterIndex]) };
+    const setting = fullEditorDraft.settings[index];
+    const layout = fullEditorDraft.layouts[index];
+    const name = fullEditorDraft.names[index];
+    const optionsChanged = setting.optionIndices.some((value, offset) => value !== module.optionIndices[offset]);
+    const parametersChanged = module.parameters.some((parameter) => setting.parameterValues[parameter.name] !== parameter.raw);
+    if (!optionsChanged && !parametersChanged && setting.colorId === module.colorId && name === module.customName &&
+        layout.page === module.page && layout.position === module.position) return null;
+    const blocks = editorBlocks(module, setting.optionIndices).filter((block) => block.isParam);
+    const defaults = module.customLayout ? blocks.map((block) => block.default) : defaultParameterRaw(editorDefinition(module), blocks);
+    const parameters = optionsChanged ? blocks.map((block, i) => setting.parameterValues[block.name] ?? defaults[i])
+      : module.parameters.map((parameter) => setting.parameterValues[parameter.name] ?? parameter.raw);
+    return { name, colorId: setting.colorId, headerColorId: setting.colorId === module.colorId ? setting.headerColorId : setting.colorId,
+      optionIndices: setting.optionIndices, ...layout, parameters };
   });
-  editedBuffer = editModuleConfigurations(editedBuffer, currentPatch, configurations);
-  const configuredPatch = parsePatch(editedBuffer, moduleIndex);
-  return editLayoutAndRoutes(editedBuffer, configuredPatch, { modules: fullEditorDraft.layouts, connections: fullEditorDraft.connections });
+  const configured = configurations.some(Boolean) ? editModuleConfigurations(renamed, currentPatch, configurations) : renamed;
+  const patch = configured === renamed ? currentPatch : parsePatch(configured, moduleIndex);
+  return editLayoutAndRoutes(configured, patch, { modules: fullEditorDraft.layouts, connections: fullEditorDraft.connections,
+    pages: fullEditorDraft.pages, starred: fullEditorDraft.starred });
+}
+
+function editorModel() {
+  const modules = currentPatch.modules.map((module, index) => {
+    const setting = fullEditorDraft.settings[index];
+    const blocks = editorBlocks(module, setting.optionIndices);
+    const defaults = module.customLayout ? blocks.filter((block) => block.isParam).map((block) => block.default)
+      : defaultParameterRaw(editorDefinition(module), blocks);
+    const parameters = { ...setting.parameterValues };
+    blocks.filter((block) => block.isParam).forEach((block, i) => { parameters[block.name] ??= defaults[i]; });
+    return { name: fullEditorDraft.names[index] || module.type, type: module.type, panel: module.panel, blocks, parameters,
+      footprint: editorFootprint(module, blocks), ...fullEditorDraft.layouts[index], colorId: setting.colorId,
+      configuration: setting.optionIndices };
+  });
+  const points = patchPoints(modules);
+  const lookup = new Map(points.map((point) => [point.key, point]));
+  const label = (index, block, point) => `${index + 1} · ${modules[index]?.name || "Missing module"} / ${point?.name || `Block ${block}`}`;
+  const routes = fullEditorDraft.connections.map((route, index) => {
+    const source = lookup.get(`${route.sourceModule}:${route.sourceBlock}:out`);
+    const target = lookup.get(`${route.destinationModule}:${route.destinationBlock}:in`);
+    return { ...route, index, sourceLabel: label(route.sourceModule, route.sourceBlock, source),
+      targetLabel: label(route.destinationModule, route.destinationBlock, target),
+      signal: source && source.signal === target?.signal ? source.signal : "unknown" };
+  });
+  return { modules, points, routes, pages: [...fullEditorDraft.pages], starred: structuredClone(fullEditorDraft.starred), name: fullEditorDraft.patchName };
+}
+
+function editorSnapshot() {
+  return { patch: currentPatch, buffer: currentBuffer, draft: structuredClone(fullEditorDraft), selected: fullEditorSelected };
+}
+
+function restoreEditor(snapshot) {
+  currentPatch = snapshot.patch;
+  currentBuffer = snapshot.buffer;
+  fullEditorDraft = snapshot.draft;
+  fullEditorSelected = snapshot.selected;
+}
+
+function editorChange(change, message, { onError, redraw = true } = {}) {
+  const before = editorSnapshot();
+  const status = $("#full-editor-status");
+  try {
+    change();
+    if (currentBuffer !== before.buffer || JSON.stringify(fullEditorDraft) !== JSON.stringify(before.draft)) {
+      editorUndo.push(before);
+      editorRedo = [];
+      status.textContent = message;
+    }
+  } catch (error) {
+    restoreEditor(before);
+    status.textContent = error.message;
+    if (onError) onError.textContent = error.message;
+  }
+  if (redraw) renderEditor();
+  else {
+    $("#full-editor-patch-name").value = fullEditorDraft.patchName;
+    updateEditorHistory();
+  }
+}
+
+function updateEditorHistory() {
+  $("#editor-undo").disabled = !editorUndo.length;
+  $("#editor-redo").disabled = !editorRedo.length;
+}
+
+function shiftEditorHistory(from, to, message) {
+  if (!from.length || editorBusy) return;
+  to.push(editorSnapshot());
+  restoreEditor(from.pop());
+  editorView.padModule = null;
+  editorView.source = editorView.target = "";
+  $("#full-editor-status").textContent = message;
+  renderEditor();
+}
+
+function editorViewState(values, redraw = true) {
+  Object.assign(editorView, values);
+  if (redraw) renderEditor();
+}
+
+function focusEditorModule(index) {
+  fullEditorSelected = index;
+  editorViewState({ view: "classic" });
+}
+
+function renderEditor() {
+  const model = editorModel();
+  editorView.page = Math.min(editorView.page, model.pages.length - 1);
+  editorView.matrixRow = Math.min(editorView.matrixRow, Math.max(0,
+    Math.floor((model.points.filter((point) => point.direction === "out" && point.signal === editorView.matrixSignal).length - 1) / 16) * 16));
+  editorView.matrixColumn = Math.min(editorView.matrixColumn, Math.max(0,
+    Math.floor((model.points.filter((point) => point.direction === "in" && point.signal === editorView.matrixSignal &&
+      `${point.module + 1} · ${model.modules[point.module].name} / ${point.name}`.toLowerCase().includes(editorView.matrixQuery.toLowerCase())).length - 1) / 8) * 8));
+  $("#full-editor-patch-name").value = fullEditorDraft.patchName;
+  $("#full-editor-module-count").textContent = `${model.modules.length} modules`;
+  $("#editor-custom-notice").hidden = !currentPatch.modules.some((module) => module.typeId === 250);
+  document.querySelectorAll("[data-editor-view]").forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.editorView === editorView.view)));
+  const classic = editorView.view === "classic";
+  $("#editor-classic").hidden = !classic;
+  $("#editor-alternate").hidden = classic;
+  $("#editor-module-up").disabled = fullEditorSelected < 1;
+  $("#editor-module-down").disabled = fullEditorSelected >= model.modules.length - 1;
+  $("#editor-module-remove").disabled = !model.modules.length;
+  if (classic) {
+    renderFullModuleList();
+    renderFullInspector();
+  } else renderEditorView($("#editor-alternate"), model, editorView, editorActions);
+  updateEditorHistory();
+}
+
+function positionIsFree(model, page, position, footprint, ignore = -1) {
+  return Number.isInteger(page) && page >= 0 && page < 64 && Number.isInteger(position) && position >= 0 && position + footprint <= 40 &&
+    model.modules.every((module, index) => index === ignore || module.panel || module.page !== page ||
+      position >= module.position + module.footprint || position + footprint <= module.position);
+}
+
+function updateModulePlacement(index, page, position) {
+  const model = editorModel();
+  if (model.modules[index].panel) throw new Error("This Zebu module is fixed to its panel.");
+  if (!positionIsFree(model, page, position, model.modules[index].footprint, index)) throw new Error("The module does not fit at that pad.");
+  while (fullEditorDraft.pages.length <= page) fullEditorDraft.pages.push("");
+  fullEditorDraft.layouts[index] = { page, position };
 }
 
 function nextModulePlacement(footprint) {
-  const occupied = new Set();
-  currentPatch.modules.forEach((module, index) => {
-    const layout = fullEditorDraft.layouts[index];
-    const definition = moduleIndex[String(module.typeId)] || {}; const footprint = configuredBlocks(module.typeId, definition, fullEditorDraft.settings[index].optionIndices).length;
-    for (let cell = 0; cell < Math.max(1, footprint); cell += 1) if (layout.position + cell < 40) occupied.add(`${layout.page}:${layout.position + cell}`);
-  });
-  const width = Math.max(1, Math.min(40, Number(footprint) || 1));
-  for (let page = 0; page < 64; page += 1) for (let position = 0; position <= 40 - width; position += 1) {
-    if (Array.from({ length: width }, (_, cell) => `${page}:${position + cell}`).every((key) => !occupied.has(key))) return { page, position };
+  const model = editorModel();
+  for (let page = 0; page < 64; page += 1) {
+    for (let position = 0; position <= 40 - footprint; position += 1) {
+      if (positionIsFree(model, page, position, footprint)) return { page, position };
+    }
   }
   throw new Error("No open grid space remains for that module.");
 }
 
-async function addCatalogModule(typeId, definition, optionIndices = []) {
-  const status = $("#full-editor-status"); status.textContent = `Adding ${definition.name}…`;
-  try {
-    if (!fullEditorLayoutIsClear()) throw new Error("Resolve the overlapping module anchors before adding another module.");
+function addCatalogModule(typeId, definition, optionIndices = []) {
+  editorChange(() => {
     const blocks = configuredBlocks(typeId, definition, optionIndices);
-    const placement = nextModulePlacement(blocks.length);
+    const footprint = Math.max(1, new Set(blocks.flatMap((block) => block.position)).size);
+    const placement = nextModulePlacement(footprint);
+    while (fullEditorDraft.pages.length <= placement.page) fullEditorDraft.pages.push("");
     const materialized = materializeFullEditorDraft();
-    const materializedPatch = parsePatch(materialized, await getModuleIndex());
-    currentBuffer = insertModule(materialized, materializedPatch, { typeId, definition, optionIndices, blocks, parameters: defaultParameterRaw(definition, blocks), ...placement });
-    currentPatch = parsePatch(currentBuffer, await getModuleIndex());
-    fullEditorDraft = createFullEditorDraft(); fullEditorSelected = currentPatch.modules.length - 1;
-    $("#full-editor-patch-name").value = fullEditorDraft.patchName;
-    $("#full-editor-module-count").textContent = `${currentPatch.modules.length} modules`;
-    renderFullModuleList(); renderFullInspector();
+    currentBuffer = insertModule(materialized, parsePatch(materialized, moduleIndex),
+      { typeId, definition, optionIndices, blocks, parameters: defaultParameterRaw(definition, blocks), ...placement });
+    currentPatch = parsePatch(currentBuffer, moduleIndex);
+    fullEditorDraft = createFullEditorDraft();
+    fullEditorSelected = currentPatch.modules.length - 1;
     $("#insert-module-dialog").close();
-    status.textContent = `${definition.name} added on page ${placement.page + 1}, position ${placement.position + 1} · save to commit`;
-  } catch (error) { status.textContent = error.message; }
+  }, `${definition.name} added to the draft.`, { onError: $("#insert-module-status") });
 }
 
-function captureFullInspector() {
-  if (!fullEditorDraft || !currentPatch.modules[fullEditorSelected] || $("#full-editor-details").hidden) return;
-  fullEditorDraft.names[fullEditorSelected] = $("#full-editor-module-name").value;
-  const previous = fullEditorDraft.settings[fullEditorSelected];
-  fullEditorDraft.settings[fullEditorSelected] = {
-    colorId: Number($("#full-editor-color").value),
-    headerColorId: previous.headerColorId,
-    optionIndices: [...$("#full-editor-options").querySelectorAll("select")].map((select) => Number(select.value)),
-    parameterValues: { ...previous.parameterValues, ...Object.fromEntries([...$("#full-editor-parameters").querySelectorAll(".parameter-raw")].map((input) => [input.dataset.name, Number(input.value)])) }
-  };
-  fullEditorDraft.layouts[fullEditorSelected] = { page: Number($("#full-editor-page").value) - 1, position: Number($("#full-editor-position").value) - 1 };
+function changeModuleOrder(remove, shift) {
+  const index = fullEditorSelected;
+  const order = currentPatch.modules.map((module) => module.number);
+  if (!order.includes(index) || (!remove && !order.includes(index + shift))) return;
+  editorChange(() => {
+    order.splice(index, 1);
+    if (!remove) order.splice(index + shift, 0, index);
+    const materialized = materializeFullEditorDraft();
+    const parsed = parsePatch(materialized, moduleIndex);
+    currentBuffer = editLayoutAndRoutes(materialized, parsed, { modules: fullEditorDraft.layouts,
+      connections: fullEditorDraft.connections, order });
+    currentPatch = parsePatch(currentBuffer, moduleIndex);
+    fullEditorDraft = createFullEditorDraft();
+    fullEditorSelected = Math.max(0, Math.min(order.length - 1, index + shift));
+    editorView.padModule = null;
+    editorView.source = editorView.target = "";
+  }, remove ? "Module, its routes, and its starred parameters removed from the draft." : "Module order updated.");
 }
+
+function connectEditorPoints(source, target, strength) {
+  if (!source || !target || source.signal !== target.signal || source.direction !== "out" || target.direction !== "in") return;
+  const route = { sourceModule: source.module, sourceBlock: source.position, destinationModule: target.module,
+    destinationBlock: target.position, strengthRaw: Math.round(strength * 100) };
+  editorChange(() => {
+    if (fullEditorDraft.connections.some((item) => routeKey(item) === routeKey(route))) throw new Error("Those jacks are already connected.");
+    if (!Number.isFinite(strength) || strength < -200 || strength > 200) throw new Error("Strength must be between -200% and 200%.");
+    fullEditorDraft.connections.push(route);
+  }, "Connection added.");
+}
+
+const editorActions = {
+  set: editorViewState,
+  focus: focusEditorModule,
+  render: renderEditor,
+  connect: connectEditorPoints,
+  move: (index, page, position) => editorChange(() => {
+    updateModulePlacement(index, page, position);
+    editorView.padModule = null;
+  }, "Module moved."),
+  namePage: (page, name) => editorChange(() => {
+    if (new TextEncoder().encode(name.trim()).length > 16) throw new Error("Page names can use up to 16 bytes.");
+    fullEditorDraft.pages[page] = name.trim();
+  }, "Page renamed."),
+  addPage: () => editorChange(() => {
+    fullEditorDraft.pages.push("");
+    editorView.page = fullEditorDraft.pages.length - 1;
+  }, "Page added."),
+  removePage: () => editorChange(() => { fullEditorDraft.pages.pop(); }, "Empty page removed."),
+  parameter: (index, name, value) => editorChange(() => {
+    fullEditorDraft.settings[index].parameterValues[name] = value;
+  }, "Base value updated.", { redraw: false }),
+  removeRoute: (index) => editorChange(() => { fullEditorDraft.connections.splice(index, 1); }, "Connection removed."),
+  strength: (index, value) => editorChange(() => {
+    fullEditorDraft.connections[index].strengthRaw = Math.round(value * 100);
+  }, "Connection strength updated."),
+  jack: (point) => {
+    const own = point.direction === "out" ? "source" : "target";
+    const other = editorModel().points.find((candidate) => candidate.key === editorView[own === "source" ? "target" : "source"]);
+    if (!other || other.signal !== point.signal) {
+      editorViewState({ [own]: editorView[own] === point.key ? "" : point.key, [own === "source" ? "target" : "source"]: "" });
+    } else editorViewState({ [own]: editorView[own] === point.key ? "" : point.key });
+  }
+};
 
 function renderFullModuleList() {
   const query = $("#full-editor-module-search").value.trim().toLowerCase();
@@ -698,77 +918,245 @@ function renderFullModuleList() {
     const row = document.createElement("button"); row.type = "button"; row.className = `patch-module-item${index === fullEditorSelected ? " active" : ""}`;
     row.dataset.search = `${fullEditorDraft.names[index]} ${module.type} ${module.page + 1}`.toLowerCase(); row.hidden = !row.dataset.search.includes(query);
     row.innerHTML = `<i></i><span><strong></strong><small></small></span><small></small>`;
+    row.querySelector("i").style.background = COLORS[fullEditorDraft.settings[index].colorId]?.[1] || "#7892ff";
     row.querySelector("strong").textContent = fullEditorDraft.names[index] || module.type;
     row.querySelector("span small").textContent = module.type; row.querySelector(":scope > small").textContent = `P${fullEditorDraft.layouts[index].page + 1}`;
-    row.addEventListener("click", () => { captureFullInspector(); fullEditorSelected = index; renderFullModuleList(); renderFullInspector(); });
+    row.addEventListener("click", () => focusEditorModule(index));
     return row;
   }));
 }
 
-function renderFullInspector() {
-  const module = currentPatch.modules[fullEditorSelected];
-  $("#full-editor-empty").hidden = Boolean(module); $("#full-editor-details").hidden = !module;
-  if (!module) return;
-  $("#full-editor-module-title").textContent = `${String(module.number + 1).padStart(2, "0")} · ${module.type}`;
-  $("#full-editor-module-name").value = fullEditorDraft.names[fullEditorSelected];
-  $("#full-editor-module-name").disabled = !Number.isInteger(module.nameOffset);
-  $("#full-editor-color").replaceChildren(...EDITOR_COLORS.map(([id, name]) => { const option = document.createElement("option"); option.value = id; option.textContent = name; option.selected = id === fullEditorDraft.settings[fullEditorSelected].colorId; return option; }));
-  $("#full-editor-page").value = fullEditorDraft.layouts[fullEditorSelected].page + 1;
-  $("#full-editor-position").value = fullEditorDraft.layouts[fullEditorSelected].position + 1;
-  const definition = moduleIndex[String(module.typeId)] || {}; const setting = fullEditorDraft.settings[fullEditorSelected];
-  const optionRows = Object.entries(definition.options || {}).map(([name, values], optionIndex) => {
-    const label = document.createElement("label"); label.className = "insert-option-field"; label.innerHTML = `<span></span><select></select>`; label.querySelector("span").textContent = name.replaceAll("_", " ");
-    const select = label.querySelector("select"); select.replaceChildren(...values.map((value, index) => { const option = document.createElement("option"); option.value = index; option.textContent = String(value).replaceAll("_", " "); option.selected = index === setting.optionIndices[optionIndex]; return option; }));
-    select.addEventListener("change", () => { captureFullInspector(); renderFullInspector(); $("#full-editor-status").textContent = "Module options changed · review parameters, then save to commit"; }); return label;
-  });
-  if (!optionRows.length) { const empty = document.createElement("p"); empty.className = "insert-options-empty"; empty.textContent = "This module has no configurable options."; optionRows.push(empty); }
-  $("#full-editor-options").replaceChildren(...optionRows); $("#full-editor-option-count").textContent = `${Object.keys(definition.options || {}).length} options`;
-  const blocks = configuredBlocks(module.typeId, definition, setting.optionIndices); const parameterBlocks = blocks.filter((block) => block.isParam); const defaults = defaultParameterRaw(definition, blocks);
-  const parameterRows = parameterBlocks.map((parameter, index) => {
-    const row = document.createElement("label"); row.className = "module-parameter-control";
-    row.innerHTML = `<span></span><input class="parameter-slider" type="range" min="0" max="65535"><input class="parameter-raw" type="number" min="0" max="65535" step="1"><output></output>`;
-    row.querySelector("span").textContent = parameter.name.replaceAll("_", " ");
-    const slider = row.querySelector(".parameter-slider"); const raw = row.querySelector(".parameter-raw"); const output = row.querySelector("output");
-    raw.dataset.name = parameter.name;
-    const sync = (value) => { const safe = Math.max(0, Math.min(65535, Number(value) || 0)); slider.value = raw.value = String(Math.round(safe)); output.value = (safe / 65535).toFixed(3); };
-    slider.addEventListener("input", () => sync(slider.value)); raw.addEventListener("input", () => sync(raw.value)); sync(setting.parameterValues[parameter.name] ?? defaults[index]); return row;
-  });
-  if (!parameterRows.length) { const empty = document.createElement("p"); empty.className = "no-parameters"; empty.textContent = "This module has no saved parameters."; parameterRows.push(empty); }
-  $("#full-editor-parameters").replaceChildren(...parameterRows); $("#full-editor-parameter-count").textContent = `${parameterBlocks.length} values`;
-  $("#full-route-other").replaceChildren(...currentPatch.modules.filter((_, index) => index !== fullEditorSelected).map((item) => { const option = document.createElement("option"); option.value = item.number; option.textContent = `${item.number + 1} · ${fullEditorDraft.names[item.number] || item.type}`; return option; }));
-  renderFullRoutes();
+function setOptions(select, options, selected = select.value) {
+  select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+  if (options.some(([value]) => String(value) === String(selected))) select.value = selected;
 }
 
-function renderFullRoutes() {
-  const relevant = fullEditorDraft.connections.map((route, index) => ({ route, index })).filter(({ route }) => route.sourceModule === fullEditorSelected || route.destinationModule === fullEditorSelected);
+function setModuleOption(index, offset, value) {
+  const module = currentPatch.modules[index];
+  const settings = fullEditorDraft.settings[index];
+  const previous = editorBlocks(module, settings.optionIndices);
+  const updated = [...settings.optionIndices];
+  updated[offset] = value;
+  const blocks = editorBlocks(module, updated);
+  const relevant = (items, position, direction) => items.find((block) =>
+    [block.position].flat().includes(position) && block.type?.endsWith(direction));
+  const migrate = (position, direction) => {
+    const old = relevant(previous, position, direction);
+    const at = relevant(blocks, position, direction);
+    if ((at && old?.type === at.type && (old.name === at.name || (module.customLayout && old.label === at.label))) || (!old && !at)) return position;
+    if (module.customLayout && old) {
+      const matches = blocks.filter((block) => block.label === old.label && block.type === old.type);
+      if (matches.length === 1 && previous.filter((block) => block.label === old.label && block.type === old.type).length === 1) return matches[0].position;
+    }
+    throw new Error("Disconnect the affected jack before changing this option.");
+  };
+  for (const star of fullEditorDraft.starred.filter((item) => item.module === index)) {
+    const was = relevant(previous, star.block, "_in");
+    const now = relevant(blocks, star.block, "_in");
+    if (was && (!now?.isParam || now.name !== was.name)) throw new Error("Unstar the affected parameter before changing this option.");
+  }
+  for (const route of fullEditorDraft.connections) {
+    if (route.sourceModule === index) route.sourceBlock = migrate(route.sourceBlock, "_out");
+    if (route.destinationModule === index) route.destinationBlock = migrate(route.destinationBlock, "_in");
+  }
+  const layout = fullEditorDraft.layouts[index];
+  const footprint = editorFootprint(module, blocks);
+  if (!module.panel && footprint > editorFootprint(module, previous) && !positionIsFree(editorModel(), layout.page, layout.position, footprint, index)) {
+    throw new Error("Move this module to a larger free area before expanding its options.");
+  }
+  settings.optionIndices = updated;
+}
+
+function renderFullInspector() {
+  const module = currentPatch.modules[fullEditorSelected];
+  $("#full-editor-empty").hidden = Boolean(module);
+  $("#full-editor-details").hidden = !module;
+  $("#full-editor-module-title").textContent = module ? `${module.number + 1} · ${module.type}` : "Select a module";
+  if (!module) return;
+
+  const setting = fullEditorDraft.settings[fullEditorSelected];
+  const layout = fullEditorDraft.layouts[fullEditorSelected];
+  const definition = editorDefinition(module);
+  $("#full-editor-module-name").value = fullEditorDraft.names[fullEditorSelected];
+  $("#full-editor-module-name").disabled = !Number.isInteger(module.nameOffset);
+  const colors = EDITOR_COLORS.map(([id, name]) => [id, name]);
+  if (!colors.some(([id]) => id === setting.colorId)) colors.unshift([setting.colorId, "Saved color"]);
+  setOptions($("#full-editor-color"), colors, setting.colorId);
+  $("#full-editor-page").value = layout.page + 1;
+  $("#full-editor-position").value = layout.position + 1;
+  $("#full-editor-page").disabled = $("#full-editor-position").disabled = module.panel;
+
+  const optionRows = Object.entries(definition.options || {}).map(([name, values], offset) => {
+    const label = document.createElement("label");
+    label.className = "insert-option-field";
+    const select = document.createElement("select");
+    label.append(name.replaceAll("_", " "), select);
+    const choices = values.map((value, index) => [index, String(value).replaceAll("_", " ")]);
+    if (setting.optionIndices[offset] >= choices.length) choices.unshift([setting.optionIndices[offset], "Saved option"]);
+    setOptions(select, choices, setting.optionIndices[offset]);
+    select.addEventListener("change", () => editorChange(
+      () => setModuleOption(fullEditorSelected, offset, Number(select.value)), "Module options updated."));
+    return label;
+  });
+  $("#full-editor-options").replaceChildren(...optionRows);
+  $("#full-editor-option-count").textContent = optionRows.length ? `${optionRows.length} options` : "No options";
+  const optionsChanged = setting.optionIndices.some((value, offset) => value !== module.optionIndices[offset]);
+  const model = editorModel();
+  const active = model.modules[fullEditorSelected];
+  const parameterBlocks = active.blocks.filter((block) => block.isParam);
+  const parameterNames = optionsChanged ? parameterBlocks.map((block) => block.name) : module.parameters.map((parameter) => parameter.name);
+  const rows = parameterNames.map((name) => {
+    const row = document.createElement("div");
+    row.className = "module-parameter-control";
+    row.innerHTML = '<span></span><input type="range" min="0" max="65535"><input type="number" min="0" max="65535" step="1"><output></output>';
+    const label = parameterBlocks.find((block) => block.name === name)?.label || name.replaceAll("_", " ");
+    row.querySelector("span").textContent = label;
+    const [slider, raw] = row.querySelectorAll("input");
+    const output = row.querySelector("output");
+    const value = active.parameters[name];
+    slider.setAttribute("aria-label", label);
+    raw.setAttribute("aria-label", `${label} raw value`);
+    const sync = (number) => {
+      slider.value = raw.value = number;
+      output.value = (number / 65535).toFixed(3);
+    };
+    sync(value);
+    slider.addEventListener("input", () => sync(slider.value));
+    slider.addEventListener("change", () => editorActions.parameter(fullEditorSelected, name, Number(slider.value)));
+    raw.addEventListener("change", () => {
+      if (raw.value === "" || !raw.validity.valid) { sync(fullEditorDraft.settings[fullEditorSelected].parameterValues[name]); return; }
+      sync(raw.value);
+      editorActions.parameter(fullEditorSelected, name, Number(raw.value));
+    });
+    const block = parameterBlocks.find((item) => item.name === name);
+    const position = [block?.position].flat()[0];
+    if (Number.isInteger(position) && position >= 0 && position < 128) {
+      const moduleNumber = fullEditorSelected;
+      const getStar = (star) => star.module === moduleNumber && star.block === position;
+      const star = fullEditorDraft.starred.find(getStar);
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = star ? "★" : "☆";
+      toggle.setAttribute("aria-label", `${star ? "Unstar" : "Star"} ${label}`);
+      toggle.setAttribute("aria-pressed", String(Boolean(star)));
+      toggle.addEventListener("click", () => editorChange(() => {
+        if (star) fullEditorDraft.starred.splice(fullEditorDraft.starred.findIndex(getStar), 1);
+        else fullEditorDraft.starred.push({ module: moduleNumber, block: position, midiCc: null });
+      }, star ? "Parameter unstarred." : "Parameter starred."));
+      row.append(toggle);
+      if (star) {
+        const cc = document.createElement("input");
+        Object.assign(cc, { type: "number", min: 0, max: 127, step: 1, value: star.midiCc ?? "", placeholder: "CC" });
+        cc.setAttribute("aria-label", `${label} MIDI CC`);
+        cc.addEventListener("change", () => editorChange(() => {
+          if (!cc.validity.valid) throw new Error("MIDI CC must be between 0 and 127.");
+          const value = cc.value === "" ? null : Number(cc.value);
+          if (value !== null && fullEditorDraft.starred.some((other) => other !== star && other.midiCc === value)) throw new Error("That MIDI CC is already assigned.");
+          star.midiCc = value;
+        }, "MIDI CC assignment updated."));
+        row.append(cc);
+      }
+    }
+    return row;
+  });
+  $("#full-editor-parameters").replaceChildren(...rows);
+  $("#full-editor-parameter-count").textContent = rows.length ? `${rows.length} values` : "No saved parameters";
+
+  setOptions($("#full-route-other"), model.modules.map((item, index) => [index, `${index + 1} · ${item.name}`]));
+  renderClassicRouteChoices(model);
+  renderFullRoutes(model);
+}
+
+function classicRoutePoints(model) {
+  const other = Number($("#full-route-other").value);
+  const outward = $("#full-route-direction").value === "out";
+  return [model.points.filter((point) => point.direction === "out" && point.module === (outward ? fullEditorSelected : other)),
+    model.points.filter((point) => point.direction === "in" && point.module === (outward ? other : fullEditorSelected))];
+}
+
+function renderClassicRouteChoices(model = editorModel()) {
+  const [sources, targets] = classicRoutePoints(model);
+  const sourceSelect = $("#full-route-source-block");
+  const targetSelect = $("#full-route-destination-block");
+  setOptions(sourceSelect, sources.map((point) => [point.key, point.name]));
+  const source = sources.find((point) => point.key === sourceSelect.value);
+  setOptions(targetSelect, targets.filter((point) => point.signal === source?.signal).map((point) => [point.key, point.name]));
+  $("#full-add-route").disabled = !source || !targetSelect.value;
+}
+
+function renderFullRoutes(model) {
+  const relevant = model.routes.filter((route) => route.sourceModule === fullEditorSelected || route.destinationModule === fullEditorSelected);
   $("#full-editor-route-count").textContent = `${relevant.length} routes`;
-  $("#full-editor-routes").replaceChildren(...relevant.map(({ route, index }) => {
-    const row = document.createElement("div"); row.className = "full-route-row";
-    row.innerHTML = `<span><strong></strong><small></small></span><input type="number" min="-200" max="200" step="0.01"><button type="button" aria-label="Remove route">×</button>`;
-    row.querySelector("strong").textContent = `${fullEditorDraft.names[route.sourceModule] || currentPatch.modules[route.sourceModule].type} → ${fullEditorDraft.names[route.destinationModule] || currentPatch.modules[route.destinationModule].type}`;
-    row.querySelector("small").textContent = `Block ${route.sourceBlock} → Block ${route.destinationBlock}`;
-    const strength = row.querySelector("input"); strength.value = (route.strengthRaw / 100).toFixed(2); strength.addEventListener("input", () => { route.strengthRaw = Math.round(Number(strength.value) * 100); });
-    row.querySelector("button").addEventListener("click", () => { fullEditorDraft.connections.splice(index, 1); renderFullRoutes(); }); return row;
+  $("#full-editor-routes").replaceChildren(...relevant.map((route) => {
+    const row = document.createElement("div");
+    row.className = "full-route-row";
+    row.innerHTML = '<span><strong></strong><small></small></span><input type="number" min="-200" max="200" step="0.01" aria-label="Connection strength"><button type="button" aria-label="Remove route">×</button>';
+    row.querySelector("strong").textContent = `${route.sourceLabel} → ${route.targetLabel}`;
+    row.querySelector("small").textContent = route.signal.toUpperCase();
+    const strength = row.querySelector("input");
+    strength.value = (route.strengthRaw / 100).toFixed(2);
+    strength.addEventListener("change", () => {
+      if (strength.value !== "" && strength.validity.valid) editorActions.strength(route.index, Number(strength.value));
+      else strength.value = route.strengthRaw / 100;
+    });
+    row.querySelector("button").addEventListener("click", () => editorActions.removeRoute(route.index));
+    return row;
   }));
 }
 
 function addFullEditorRoute() {
-  const other = Number($("#full-route-other").value); if (!Number.isInteger(other)) return;
-  const outward = $("#full-route-direction").value === "out";
-  fullEditorDraft.connections.push({ sourceModule: outward ? fullEditorSelected : other, sourceBlock: Number($("#full-route-source-block").value), destinationModule: outward ? other : fullEditorSelected, destinationBlock: Number($("#full-route-destination-block").value), strengthRaw: Math.round(Number($("#full-route-strength").value) * 100) });
-  renderFullRoutes();
+  const [sources, targets] = classicRoutePoints(editorModel());
+  const strength = $("#full-route-strength");
+  if (strength.value === "" || !strength.reportValidity()) return;
+  connectEditorPoints(sources.find((point) => point.key === $("#full-route-source-block").value),
+    targets.find((point) => point.key === $("#full-route-destination-block").value), Number(strength.value));
 }
 
-function fullEditorLayoutIsClear() {
-  const seen = new Set();
-  for (const layout of fullEditorDraft.layouts) { const key = `${layout.page}:${layout.position}`; if (seen.has(key)) return false; seen.add(key); }
-  return true;
+function reviewEditorChanges() {
+  const before = editorBaseline;
+  const after = editorModel();
+  const messages = [];
+  if (before.name !== after.name) messages.push(`Patch renamed from “${before.name}” to “${after.name}”.`);
+  if (JSON.stringify(before.pages) !== JSON.stringify(after.pages)) messages.push(`Page layout updated · ${after.pages.length} pages.`);
+  if (JSON.stringify(before.modules) !== JSON.stringify(after.modules)) {
+    messages.push(`Module list, placement, or settings updated · ${before.modules.length} → ${after.modules.length} modules.`);
+  }
+  if (JSON.stringify(before.starred) !== JSON.stringify(after.starred)) messages.push("Starred parameters or MIDI CC assignments updated.");
+  const beforeRoutes = new Map(before.routes.map((route) => [routeKey(route), route.strengthRaw]));
+  const afterRoutes = new Map(after.routes.map((route) => [routeKey(route), route.strengthRaw]));
+  const added = [...afterRoutes.keys()].filter((key) => !beforeRoutes.has(key)).length;
+  const removed = [...beforeRoutes.keys()].filter((key) => !afterRoutes.has(key)).length;
+  const adjusted = [...afterRoutes].filter(([key, value]) => beforeRoutes.has(key) && beforeRoutes.get(key) !== value).length;
+  if (added || removed || adjusted) messages.push(`Connections · ${added} added, ${removed} removed, ${adjusted} strength changes.`);
+  $("#editor-review-list").replaceChildren(...(messages.length ? messages : ["No unsaved changes."]).map((message) => {
+    const item = document.createElement("li");
+    item.textContent = message;
+    return item;
+  }));
+  $("#editor-review-dialog").showModal();
+}
+
+function exportEditorDraft() {
+  try {
+    const buffer = materializeFullEditorDraft();
+    const blob = new Blob([buffer], { type: "application/octet-stream" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `${currentFileName.replace(/\.bin$/i, "")}_edited.bin`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    $("#full-editor-status").textContent = "Draft binary exported.";
+  } catch (error) {
+    $("#full-editor-status").textContent = error.message;
+  }
 }
 
 async function saveFullEditor() {
-  captureFullInspector(); fullEditorDraft.patchName = $("#full-editor-patch-name").value;
+  if (editorBusy) return;
+  const view = editorView.view;
   const status = $("#full-editor-status");
-  if (!fullEditorLayoutIsClear()) { status.textContent = "Two modules share the same page and grid position."; return; }
+  editorBusy = true;
+  elements.patchEditor.inert = true;
   status.textContent = "Validating and writing one combined edit…";
   try {
     const editedBuffer = materializeFullEditorDraft();
@@ -783,9 +1171,17 @@ async function saveFullEditor() {
         if (followsInternalName) updated.title = editedPatch.name; await savePatch(updated); displayTitle = updated.title;
       }
     }
-    await inspectBuffer(editedBuffer, currentFileName, { recordId: currentLibraryRecordId, displayTitle });
-    await showFullEditor(); $("#full-editor-status").textContent = "All changes saved · original snapshot preserved ✓";
+    const hadRecord = Boolean(currentLibraryRecordId);
+    await inspectBuffer(editedBuffer, currentFileName, { recordId: currentLibraryRecordId, displayTitle, persist: !hadRecord });
+    await refreshLibrary();
+    await showFullEditor();
+    editorViewState({ view });
+    status.textContent = currentLibraryRecordId ? "Saved to the local library." : "Saved in this session. Export the binary to keep a copy.";
   } catch (error) { status.textContent = error.message; }
+  finally {
+    editorBusy = false;
+    elements.patchEditor.inert = false;
+  }
 }
 
 function openModuleEditor() {
@@ -998,6 +1394,7 @@ async function refreshBanks() {
 }
 
 async function showBanks() {
+  if (!leaveEditor()) return;
   elements.hero.hidden = true;
   elements.library.hidden = true;
   elements.browse.hidden = true;
@@ -1236,6 +1633,7 @@ async function exportBankFolder() {
 }
 
 function showLibrary() {
+  if (!leaveEditor()) return;
   elements.hero.hidden = true;
   elements.browse.hidden = true;
   elements.banks.hidden = true;
@@ -1248,6 +1646,7 @@ function showLibrary() {
 }
 
 function showBrowse() {
+  if (!leaveEditor()) return;
   elements.hero.hidden = true;
   elements.library.hidden = true;
   elements.banks.hidden = true;
@@ -1665,7 +2064,16 @@ function renderChart(connections) {
   }));
 }
 
+function leaveEditor() {
+  if (elements.patchEditor.hidden) return true;
+  if (editorBusy || (editorUndo.length && !window.confirm("Discard unsaved patch edits?"))) return false;
+  currentPatch = fullEditorOriginal.patch;
+  currentBuffer = fullEditorOriginal.buffer;
+  return true;
+}
+
 function reset() {
+  if (!leaveEditor()) return;
   currentPatch = undefined;
   elements.input.value = "";
   elements.workspace.hidden = true;
@@ -1724,7 +2132,12 @@ document.querySelectorAll(".view-tab").forEach((tab) => tab.addEventListener("cl
   $("#visualizer-view").hidden = tab.dataset.view !== "visualizer";
 }));
 $("#dialog-close").addEventListener("click", () => elements.dialog.close());
-$("#edit-module-button").addEventListener("click", openModuleEditor);
+$("#edit-module-button").addEventListener("click", () => {
+  if (!editorModule) return;
+  fullEditorSelected = editorModule.number;
+  elements.dialog.close();
+  showFullEditor();
+});
 $("#module-editor-close").addEventListener("click", () => $("#module-editor-dialog").close());
 $("#module-editor-form").addEventListener("submit", applyModuleEdits);
 $("#layout-editor-close").addEventListener("click", () => $("#layout-editor-dialog").close());
@@ -1758,15 +2171,57 @@ $("#edit-metadata-button").addEventListener("click", async () => {
   if (record) openMetadataEditor(record);
 });
 $("#versions-button").addEventListener("click", () => openVersionHistory());
+$(".brand").addEventListener("click", (event) => {
+  if (elements.patchEditor.hidden) return;
+  event.preventDefault();
+  reset();
+});
 $("#editor-hub-button").addEventListener("click", showFullEditor);
-$("#patch-editor-back").addEventListener("click", () => { if (fullEditorOriginal) { currentPatch = fullEditorOriginal.patch; currentBuffer = fullEditorOriginal.buffer; } elements.patchEditor.hidden = true; elements.workspace.hidden = false; window.scrollTo({ top: 0, behavior: "smooth" }); });
+$("#new-patch-button").addEventListener("click", async () => {
+  await inspectBuffer(createEmptyPatch(), "untitled.bin");
+  if (!elements.workspace.hidden) await showFullEditor();
+});
+$("#patch-editor-back").addEventListener("click", () => {
+  if (!leaveEditor()) return;
+  elements.patchEditor.hidden = true;
+  elements.workspace.hidden = false;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+});
+$("#editor-tabs").addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-editor-view]");
+  if (tab) editorViewState({ view: tab.dataset.editorView });
+});
+$("#editor-undo").addEventListener("click", () => shiftEditorHistory(editorUndo, editorRedo, "Edit undone."));
+$("#editor-redo").addEventListener("click", () => shiftEditorHistory(editorRedo, editorUndo, "Edit restored."));
+$("#editor-review").addEventListener("click", reviewEditorChanges);
+$("#editor-module-up").addEventListener("click", () => changeModuleOrder(false, -1));
+$("#editor-module-down").addEventListener("click", () => changeModuleOrder(false, 1));
+$("#editor-module-remove").addEventListener("click", () => changeModuleOrder(true, 0));
 $("#full-editor-catalog-search").addEventListener("input", renderFullCatalog);
 $("#full-editor-module-search").addEventListener("input", renderFullModuleList);
-$("#full-editor-patch-name").addEventListener("input", () => { if (fullEditorDraft) fullEditorDraft.patchName = $("#full-editor-patch-name").value; });
-$("#full-editor-module-name").addEventListener("input", () => { if (!fullEditorDraft) return; fullEditorDraft.names[fullEditorSelected] = $("#full-editor-module-name").value; renderFullModuleList(); });
+$("#full-editor-patch-name").addEventListener("change", (event) => editorChange(() => {
+  const value = event.target.value.trim() || "Untitled patch";
+  if (new TextEncoder().encode(value).length > 16) throw new Error("Patch names can use up to 16 bytes.");
+  fullEditorDraft.patchName = value;
+}, "Patch renamed.", { redraw: false, onError: $("#full-editor-status") }));
+$("#full-editor-module-name").addEventListener("change", (event) => editorChange(() => {
+  const name = event.target.value.trim();
+  if (new TextEncoder().encode(name).length > 16) throw new Error("Module names can use up to 16 bytes.");
+  fullEditorDraft.names[fullEditorSelected] = name;
+}, "Module renamed."));
+$("#full-editor-color").addEventListener("change", (event) => editorChange(() => {
+  fullEditorDraft.settings[fullEditorSelected].colorId = Number(event.target.value);
+}, "Module color updated."));
+for (const field of ["#full-editor-page", "#full-editor-position"]) {
+  $(field).addEventListener("change", () => editorActions.move(fullEditorSelected,
+    Number($("#full-editor-page").value) - 1, Number($("#full-editor-position").value) - 1));
+}
+for (const field of ["#full-route-direction", "#full-route-other", "#full-route-source-block"]) {
+  $(field).addEventListener("change", () => renderClassicRouteChoices());
+}
 $("#full-add-route").addEventListener("click", addFullEditorRoute);
 $("#full-editor-save").addEventListener("click", saveFullEditor);
-$("#full-editor-export").addEventListener("click", exportCurrentPatch);
+$("#full-editor-export").addEventListener("click", exportEditorDraft);
 $("#insert-module-close").addEventListener("click", () => $("#insert-module-dialog").close());
 $("#insert-module-cancel").addEventListener("click", () => $("#insert-module-dialog").close());
 $("#insert-module-form").addEventListener("submit", async (event) => { event.preventDefault(); if (pendingModuleInsert) await addCatalogModule(pendingModuleInsert.typeId, pendingModuleInsert.definition, readInsertOptions()); });

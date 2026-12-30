@@ -673,3 +673,154 @@ footer { width: min(1180px, calc(100% - 40px)); margin: auto; padding: 28px 0 40
   .block-list { grid-template-columns: 1fr; }
   footer { flex-direction: column; }
 }
+
+/* The editor views share one toolbar, draft and status area. */
+.editor-toolbar, .editor-view-tools, .module-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.editor-toolbar {
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 0;
+}
+#editor-tabs, .editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#editor-tabs button, .editor-view button, .module-list-actions button, .module-parameter-control button {
+  border: 1px solid #b9b7ad;
+  border-radius: 5px;
+  background: #faf9f4;
+  color: #22252c;
+  padding: 7px 10px;
+  font: 600 13px Manrope, sans-serif;
+  cursor: pointer;
+}
+#editor-tabs button[aria-pressed="true"], .editor-view button.active, .editor-matrix button.active {
+  background: #26365e;
+  border-color: #26365e;
+  color: #fff;
+}
+#editor-tabs button:focus-visible, .editor-view button:focus-visible, .module-list-actions button:focus-visible {
+  outline: 2px solid #416ae0;
+  outline-offset: 2px;
+}
+.editor-view button:disabled, .module-list-actions button:disabled, .editor-actions button:disabled { opacity: .45; cursor: default; }
+.editor-custom-notice { font-size: 13px; color: var(--muted); margin: 4px 0 10px; }
+.catalog-list details { border-bottom: 1px solid #dedcd5; }
+.catalog-list summary { padding: 9px 14px; cursor: pointer; font-size: 13px; font-weight: 700; }
+.catalog-list .catalog-item { padding-left: 23px; }
+.catalog-item strong, .patch-module-item strong { font-size: 12px; }
+.catalog-item small, .patch-module-item small { font-size: 10px; }
+.module-list-actions { padding: 9px; border-top: 1px solid #c8c6be; }
+.full-route-builder { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.full-route-builder select, .full-route-builder input { font-size: 12px; }
+.full-route-row { grid-template-columns: minmax(0, 1fr) 72px 28px; }
+.full-route-row strong { font-size: 11px; }
+.full-route-row small { font-size: 10px; }
+.module-parameter-control > button { padding: 3px 8px; }
+.module-parameter-control > input[placeholder="CC"] { width: 62px; }
+.editor-view {
+  min-height: 410px;
+  padding: 16px;
+  background: #f8f7f2;
+  border: 1px solid #25272d;
+  border-radius: 10px 10px 0 0;
+  color: #26272c;
+}
+.editor-view-tools { margin-bottom: 12px; }
+.editor-view-tools label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: #494841;
+  font-size: 12px;
+  font-weight: 700;
+}
+.editor-view input, .editor-view select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px solid #b9b7ad;
+  border-radius: 5px;
+  background: #fff;
+  color: #23272e;
+  font-size: 13px;
+}
+.editor-route-tools > label:nth-child(-n+2) { flex: 1 1 180px; min-width: 0; }
+.editor-route-tools input, .editor-route-table input { width: 88px; }
+.editor-view-hint { color: #535149; font-size: 13px; }
+.editor-pad-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: clamp(3px, 1vw, 9px);
+  max-width: 820px;
+  margin: 14px auto;
+  padding: clamp(6px, 1.8vw, 16px);
+  border-radius: 10px;
+  background: #22242b;
+}
+.editor-pad-grid button {
+  aspect-ratio: 1.18;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px;
+  background: #30343e;
+  border-color: #565a65;
+  color: #dddde1;
+  font-size: clamp(8px, 1.4vw, 13px);
+}
+.editor-pad-grid button.occupied { background: #454958; box-shadow: inset 0 3px var(--module-color); }
+.editor-pad-grid button.active { box-shadow: inset 0 0 0 2px #fff, inset 0 5px var(--module-color); }
+.editor-diagram-scroll, .editor-table-scroll { max-height: 65vh; overflow: auto; }
+.editor-diagram-scroll { background: #eeece6; border: 1px solid #cbc9c1; }
+.editor-diagram { position: relative; }
+.editor-diagram svg { position: absolute; inset: 0; }
+.editor-view .editor-block-node {
+  position: absolute;
+  width: 152px;
+  height: 38px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-left: 5px solid var(--module-color);
+}
+.editor-wire { fill: none; stroke-width: 2.4; }
+.editor-wire.signal-audio { stroke: #b35b1b; }
+.editor-wire.signal-cv { stroke: #0f7779; }
+.editor-wire.signal-unknown { stroke: #777; stroke-dasharray: 4 3; }
+.editor-rack { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.editor-rack-module { min-width: 0; border: 1px solid #b9b7ad; border-top: 4px solid var(--module-color); border-radius: 6px; background: #eeece5; }
+.editor-rack-module > button { width: 100%; border: 0; border-radius: 0; text-align: left; }
+.editor-rack-jacks { display: grid; gap: 5px; padding: 7px; }
+.editor-rack-jacks p { font-size: 12px; }
+.editor-rack-jack { display: flex; gap: 4px; align-items: center; }
+.editor-rack-jack button { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.editor-rack-jack button.signal-audio { border-left: 3px solid #b35b1b; }
+.editor-rack-jack button.signal-cv { border-left: 3px solid #0f7779; }
+.editor-rack-jack input { width: 68px; }
+.editor-route-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.editor-route-table th, .editor-route-table td { padding: 7px; border: 1px solid #d2d0c8; text-align: left; }
+.editor-route-table th { background: #eae8df; }
+.editor-route-table thead th { position: sticky; top: 0; }
+.editor-matrix th { min-width: 96px; overflow-wrap: anywhere; }
+.editor-matrix th:first-child { min-width: 140px; }
+.editor-matrix button { width: 100%; padding: 5px 7px; }
+.editor-matrix-paging { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.edit-review { max-width: min(500px, 92vw); border: 1px solid #b9b7ad; border-radius: 8px; padding: 20px; }
+.edit-review::backdrop { background: #15171aae; }
+.edit-review li { margin: 9px 0; }
+.patch-editor-footer > span { font-size: 12px; }
+.patch-editor-footer > div { flex-wrap: wrap; }
+
+@media (max-width: 600px) {
+  .editor-view { padding: 10px; }
+  .patch-editor-footer { position: static; flex-wrap: wrap; gap: 9px; padding: 10px; }
+}
+
+.editor-workbench[hidden], .editor-view[hidden], .patch-editor-page[hidden], .full-editor-details[hidden], .full-editor-empty[hidden], .patch-module-item[hidden] { display: none; }

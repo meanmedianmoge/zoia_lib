@@ -1,6 +1,6 @@
-import { configuredBlocks, optionValues } from "./moduleconfig.js?v=0.17.0";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.18.0";
 
-const COLORS = {
+export const COLORS = {
   1: ["Blue", "#4f6dff"], 2: ["Green", "#56a55d"], 3: ["Red", "#ef4c4c"],
   4: ["Yellow", "#e2c72d"], 5: ["Aqua", "#35bfc1"], 6: ["Magenta", "#d04aa2"],
   7: ["White", "#d8d7cf"], 8: ["Orange", "#f07a35"], 9: ["Lima", "#b6dc42"],
@@ -11,14 +11,17 @@ const COLORS = {
 function cleanText(bytes) {
   const end = bytes.indexOf(0);
   const slice = end === -1 ? bytes : bytes.slice(0, end);
-  return new TextDecoder("latin1").decode(slice).replace(/[\x00-\x1f]/g, "").trim();
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(slice); }
+  catch { text = new TextDecoder("latin1").decode(slice); }
+  return text.replace(/[\x00-\x1f]/g, "").trim();
 }
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-export function parsePatch(buffer, moduleIndex) {
+export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
   assert(buffer.byteLength >= 32 && buffer.byteLength % 4 === 0, "This does not look like a complete ZOIA patch file.");
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
@@ -59,8 +62,8 @@ export function parsePatch(buffer, moduleIndex) {
     modules.push({
       number,
       typeId,
-      type: definition.name || `Unknown module ${typeId}`,
-      category: definition.category || "Unknown",
+      type: definition.name || (typeId === 250 ? `ZoiB Custom #${optionIndices[7]}` : `Unknown module ${typeId}`),
+      category: definition.category || (typeId === 250 ? "Custom" : "Unknown"),
       customName,
       displayName: customName || definition.name || `Unknown module ${typeId}`,
       description: definition.description || "No description is available for this module type.",
@@ -70,6 +73,8 @@ export function parsePatch(buffer, moduleIndex) {
         label: block.name.replaceAll("_", " ")
       })),
       version,
+      panel: pageRaw === 127,
+      savedDataSize: word(cursor + 7),
       recordOffset: cursor * 4,
       recordLength: size * 4,
       page: Math.max(0, Math.min(63, pageRaw)),
@@ -125,11 +130,12 @@ export function parsePatch(buffer, moduleIndex) {
   }
   cursor += 1 + storedPageCount * 4;
 
-  const usedPageCount = Math.min(64, Math.max(1, ...modules.map((module) => module.page + 1)));
+  const usedPageCount = Math.min(64, Math.max(1, storedPageCount, ...modules.filter((module) => !module.panel).map((module) => module.page + 1)));
   const pages = Array.from({ length: usedPageCount }, (_, index) => ({
     number: index,
     name: pageNames[index] || `Page ${index + 1}`,
-    moduleCount: modules.filter((module) => module.page === index).length,
+    customName: pageNames[index] || "",
+    moduleCount: modules.filter((module) => !module.panel && module.page === index).length,
     nameOffset: index < storedPageCount ? (cursor - storedPageCount * 4 + index * 4) * 4 : null
   }));
 
@@ -147,7 +153,7 @@ export function parsePatch(buffer, moduleIndex) {
       moduleName: module?.displayName || `Module ${moduleNumber + 1}`,
       block: blockNumber,
       blockName: block?.label || `Block ${blockNumber + 1}`,
-      midiCc: encodedBlock >= 128 ? Math.round(encodedBlock / 128) - 1 : null
+      midiCc: encodedBlock >= 128 ? Math.floor(encodedBlock / 128) - 1 : null
     };
   });
 
@@ -164,13 +170,38 @@ export function parsePatch(buffer, moduleIndex) {
     });
   }
 
+  for (const module of modules) {
+    const functionId = module.optionIndices[7];
+    const layout = customLayouts[functionId];
+    if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength || !layout) continue;
+    if (module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
+        layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
+    const blocks = customBlocks(layout, module.optionIndices);
+    const has = (position, type) => blocks.some((block) => block.position === position && block.type.endsWith(type));
+    if (blocks.filter((block) => block.isParam).length !== module.parameterCount ||
+        connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
+          (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
+        starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
+    module.type = layout.name;
+    module.displayName = module.customName || layout.name;
+    module.blocks = blocks;
+    module.customLayout = layout;
+    module.footprint = Math.max(1, blocks.length);
+    blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
+  }
+  for (const star of starred) {
+    const module = modules[star.module];
+    star.moduleName = module?.displayName || star.moduleName;
+    star.blockName = module?.blocks.find((block) => block.position === star.block)?.label || star.blockName;
+  }
+
   connections.forEach((connection) => {
     const source = modules[connection.sourceModule];
     const destination = modules[connection.destinationModule];
     connection.sourceName = source?.displayName || `Module ${connection.sourceModule + 1}`;
     connection.destinationName = destination?.displayName || `Module ${connection.destinationModule + 1}`;
-    connection.sourceBlockName = source?.blocks.find((block) => block.position === connection.sourceBlock)?.label || `Block ${connection.sourceBlock + 1}`;
-    connection.destinationBlockName = destination?.blocks.find((block) => block.position === connection.destinationBlock)?.label || `Block ${connection.destinationBlock + 1}`;
+    connection.sourceBlockName = source?.blocks.find((block) => blockHasPosition(block, connection.sourceBlock))?.label || `Block ${connection.sourceBlock + 1}`;
+    connection.destinationBlockName = destination?.blocks.find((block) => blockHasPosition(block, connection.destinationBlock))?.label || `Block ${connection.destinationBlock + 1}`;
   });
   const totalCpu = modules.reduce((sum, module) => sum + module.cpu, 0);
   const typeNames = modules.map((module) => module.type.toLowerCase());
@@ -184,7 +215,7 @@ export function parsePatch(buffer, moduleIndex) {
     connections,
     pages,
     starred,
-    sections: { connectionCountOffset, connectionsEndOffset, colorStartOffset: colorStart * 4, hasTrailingColors, dataEndOffset: Math.min(buffer.byteLength, patchSize * 4) },
+    sections: { connectionCountOffset, connectionsEndOffset, storedPageCount, starredCountOffset: cursor * 4, starredCount: safeStarredCount, colorStartOffset: colorStart * 4, hasTrailingColors, dataEndOffset: Math.min(buffer.byteLength, patchSize * 4) },
     meta: {
       moduleCount: modules.length,
       connectionCount: connections.length,
