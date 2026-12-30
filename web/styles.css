@@ -1042,9 +1042,13 @@ dialog h2, .patch-dialog-body h2 { font-size: 20px; letter-spacing: normal; }
   #editor-tabs button { padding-inline: 8px; }
   .editor-actions { padding-top: 4px; }
   .editor-view { min-height: 270px; }
+  .editor-route-table:not(.editor-matrix) { table-layout: fixed; }
   .editor-route-table:not(.editor-matrix) th, .editor-route-table:not(.editor-matrix) td { padding: 4px 3px; overflow-wrap: anywhere; }
+  .editor-route-table:not(.editor-matrix) th:nth-child(3) { width: 46px; }
+  .editor-route-table:not(.editor-matrix) th:nth-child(4) { width: 62px; }
+  .editor-route-table:not(.editor-matrix) th:nth-child(5) { width: 56px; }
   .editor-route-table:not(.editor-matrix) input { width: 54px; }
-  .editor-route-table:not(.editor-matrix) button { padding-inline: 4px; }
+  .editor-route-table:not(.editor-matrix) button { padding-inline: 4px; white-space: nowrap; }
   #full-editor-parameters .module-parameter-control { grid-template-columns: minmax(46px, 1fr) minmax(44px, 1fr) 61px 36px auto auto; gap: 3px; }
   .editor-catalog-pane, .editor-patch-pane { height: 220px; }
   .metrics article:nth-child(-n+2) { border-bottom-color: var(--line); }
