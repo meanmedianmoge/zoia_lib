@@ -148,7 +148,9 @@ including unsaved changes. <b>Export Patch</b> saves a local copy.</p>
 To try a ZoiB module, look in <b>Available Modules</b> and double-click it under <b>Custom Modules</b>.
 Edits stay on your computer until you send them.</p>
 <p><b>Patch Editor.</b> Start in <b>Classic</b>. Select a module to edit its
-<b>Parameters</b>, <b>Connections</b> or <b>Options</b>. These sections share a single scrolling pane. Open <b>Block</b> to trace audio and modulation. Switch to <b>Rack</b>
+<b>Parameters</b>, <b>Connections</b> or <b>Options</b>. These sections share a single scrolling pane. Open <b>Block</b> to trace audio and modulation.
+Click an arrow to adjust or disconnect a cable. Use <b>Connections</b> to choose an output
+and input, then click <b>Connect</b>. Switch to <b>Rack</b>
 or <b>Pads</b> to patch visually. Pads shows a grid for each page.
 Right-click a Rack title or occupied pad to copy a module. Right-click empty space to paste it. Drag a cell in Pads or a title in Rack to move a module between pages.
 Hold the pointer near the top or bottom edge to scroll. Right-click an empty pad to choose the exact starting cell, or empty Rack space to use the first free position on that page. Click <b>Add Module…</b> on any Pads or Rack page to add a module with your saved defaults or choose a supermodule. In live mode, the final empty row creates a new page. In Async mode you can also manage page names and add or remove pages. Open <b>Routing</b> for <b>Matrix</b> and

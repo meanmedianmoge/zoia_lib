@@ -1,6 +1,7 @@
 Version 2.3 (January 2027)
 
 New Features
+- Create cables directly in Block with Connections. Click an arrow to adjust strength or disconnect an individual cable, including cables grouped under one arrow.
 - Click Edit in the Local Storage visualizer to open the selected patch in Block. Follow branches and feedback, then click a module to open Classic.
 - Copy a module from a Rack title or Pads cell and paste it across pages or views with its options, knob values and color.
 - Classic keeps the module browser visible and combines options, parameters and connections in one scrolling pane. Rack opens at 80% zoom.

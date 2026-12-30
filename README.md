@@ -95,7 +95,11 @@ The top bar groups patch read, send, export and MIDI test controls with Undo and
   envelope follower stays teal when you trace its audio input.
   **Show All** restores the full diagram. Scroll to zoom, drag to pan, or choose
   **Fit** to refit the current view.
-  Click a module to open it in Classic.
+  Click an arrow to adjust its strength or disconnect it. If it represents several
+  cables, choose one from the menu. To create a cable, open **Connections**,
+  choose an output and input, set the strength and click **Connect**.
+  The lists include unconnected modules. With **Connections** open, click a block
+  to pick a jack. Close **Connections** to open modules in Classic again.
 - **Rack** opens at 80% zoom and groups modules by page. Drag between compatible jacks to patch
   at the **New connections** gain. Audio cables are orange and CV cables
   are teal. Click a cable to adjust or disconnect it. Drag a title within

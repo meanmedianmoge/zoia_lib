@@ -394,6 +394,7 @@ class RoutingEditor(QWidget):
         self.routing.setAccessibleName("Routing view")
         self.simple = SimpleRouting(self.doc)
         self.simple.module_selected.connect(self._open_classic_module)
+        self.simple.pair_selected.connect(self._block_selection)
         self.tabs.addTab(self.simple, "Block")
         self._matrix()
         self._tracker()
@@ -445,6 +446,11 @@ class RoutingEditor(QWidget):
         label = self.module.currentText().replace("&", "&&")
         self.options.setText(f"Options for {label}…" if label else "Module Options…")
         self.remove_module.setText(f"Remove {label}…" if label else "Remove Module…")
+
+    def _block_selection(self, source, target):
+        self.source, self.target = source, target
+        self._follow(target or source)
+        self._selection()
 
     def _open_classic_module(self, index):
         self._focus_module(index)
@@ -978,6 +984,10 @@ class RoutingEditor(QWidget):
             for key, button in self.pads.panel_buttons.items():
                 button.setChecked(key in pair)
         classic = page is self.classic
+        if page is self.simple:
+            self.simple.sync_ports(*pair)
+            valid = valid and self.simple.connections.isChecked() and pair == (
+                self.simple.output.currentData(), self.simple.input.currentData())
         cable_visible = valid
         knob_visible = value is not None and page is self.pads
         self.context.setRowVisible(self.knob, knob_visible)
@@ -987,7 +997,7 @@ class RoutingEditor(QWidget):
             self.route.setText(self.doc.label(self.target))
         show_cv = not classic and not self.read_cv.isHidden() and page is not self.routing
         contextual = self._pad_selected if page is self.pads else (not classic or self.live)
-        self.selected.setVisible(bool(contextual and page is not self.simple and (cable_visible or knob_visible or show_cv)))
+        self.selected.setVisible(bool(contextual and (cable_visible or knob_visible or (show_cv and page is not self.simple))))
 
     def _connect_selected(self):
         if self.doc.compatible(self.source, self.target) and (self.source, self.target) not in self.doc.values:

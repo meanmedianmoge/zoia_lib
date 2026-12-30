@@ -1,4 +1,4 @@
-"""Read-only Qt signal diagram. All editing stays in the shared patch editor."""
+"""Qt signal diagram with jack selection for the shared patch editor."""
 
 from collections import defaultdict
 
@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QHBoxLayout,
-    QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from zoia_lib.interface.routing_document import gain
@@ -159,6 +159,7 @@ class Block(QGraphicsRectItem):
 
 class Canvas(QGraphicsView):
     picked = Signal(int)
+    cable_picked = Signal(object)
     hovered = Signal(str)
 
     def __init__(self):
@@ -213,6 +214,8 @@ class Canvas(QGraphicsView):
             self.press = None
             if click and isinstance(item, Block):
                 self.picked.emit(item.number)
+            elif click and isinstance(item, Link):
+                self.cable_picked.emit(item.pairs)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
@@ -239,6 +242,7 @@ class Canvas(QGraphicsView):
 
 class SimpleRouting(QWidget):
     module_selected = Signal(int)
+    pair_selected = Signal(object, object)
 
     def __init__(self, doc):
         super().__init__()
@@ -246,7 +250,8 @@ class SimpleRouting(QWidget):
         layout = QVBoxLayout(self)
         self.canvas = Canvas()
         self.canvas.setAccessibleName("Signal diagram")
-        self.canvas.picked.connect(self.module_selected)
+        self.canvas.picked.connect(self._pick_module)
+        self.canvas.cable_picked.connect(self._pick_cable)
         self.canvas.hovered.connect(self._hint)
         self.blocks = {}
         self.links = self.canvas.links
@@ -255,6 +260,10 @@ class SimpleRouting(QWidget):
         self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         bar = QHBoxLayout()
         bar.addWidget(self.info, 1)
+        self.connections = QPushButton("Connections")
+        self.connections.setCheckable(True)
+        self.connections.setToolTip("Select an output and input, including modules without cables.")
+        bar.addWidget(self.connections)
         self.audio_only = QPushButton("Audio Only")
         self.modulation_only = QPushButton("Modulation Only")
         self.filters = {self.audio_only: "Audio Only", self.modulation_only: "Modulation Only"}
@@ -270,11 +279,101 @@ class SimpleRouting(QWidget):
             button.clicked.connect(action)
             bar.addWidget(button)
         layout.addLayout(bar)
+        self.ports = QWidget()
+        selectors = QHBoxLayout(self.ports)
+        selectors.setContentsMargins(0, 0, 0, 0)
+        self.output, self.input = QComboBox(), QComboBox()
+        for box, name in ((self.output, "Output"), (self.input, "Input")):
+            box.setAccessibleName(name)
+            box.setPlaceholderText("Select " + name.lower() + "…")
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            selectors.addWidget(box, 1)
+        self.ports.hide()
+        layout.addWidget(self.ports)
+        self.connections.toggled.connect(self.ports.setVisible)
+        self.connections.toggled.connect(self._toggle_connections)
+        self.output.activated.connect(self._choose_output)
+        self.input.activated.connect(self._choose_input)
         layout.addWidget(self.canvas, 1)
         self.positions = None
 
+    def _allowed(self, key):
+        signal = self.doc.points[key].signal
+        return not (self.audio_only.isChecked() and signal != "audio"
+                    or self.modulation_only.isChecked() and signal != "cv")
+
+    def _toggle_connections(self, enabled):
+        if not enabled:
+            self._highlight_pair(None)
+        self.pair_selected.emit(None, None)
+        self._hint("")
+
+    def sync_ports(self, source, target):
+        """Refresh only on selection changes, never dispatch edits while drawing."""
+        if not self.connections.isChecked():
+            return
+        if source not in self.doc.outputs or not self._allowed(source):
+            source = None
+        for box, keys, current in ((self.output, self.doc.outputs, source),
+                                   (self.input, self.doc.inputs, target)):
+            box.clear()
+            for key in keys:
+                if self._allowed(key) and (box is self.output or not source or self.doc.compatible(source, key)):
+                    box.addItem(self.doc.label(key), key)
+            box.setCurrentIndex(box.findData(current) if current else -1)
+        self._highlight_pair((self.output.currentData(), self.input.currentData()))
+
+    def _highlight_pair(self, pair):
+        for link in self.links.values():
+            pen = link.pen()
+            pen.setWidthF(5 if pair in link.pairs else 2.6)
+            link.setPen(pen)
+
+    def _choose_output(self, index):
+        source = self.output.itemData(index)
+        target = self.input.currentData()
+        self.pair_selected.emit(source, target if self.doc.compatible(source, target) else None)
+
+    def _choose_input(self, index):
+        self.pair_selected.emit(self.output.currentData(), self.input.itemData(index))
+
+    def _pick_module(self, index):
+        if not self.connections.isChecked():
+            self.module_selected.emit(index)
+            return
+        menu = QMenu(self)
+        choices = {}
+        for box, title, select in ((self.output, "Output", self._choose_output),
+                                   (self.input, "Input", self._choose_input)):
+            for i in range(box.count()):
+                point = self.doc.points[box.itemData(i)]
+                if point.module == index:
+                    action = menu.addAction(f"{title} · {point.label}")
+                    choices[action] = select, i
+        if choices:
+            choice = choices.get(menu.exec(self.cursor().pos()))
+            if choice:
+                select, i = choice
+                select(i)
+        menu.deleteLater()
+
+    def _pick_cable(self, pairs):
+        if len(pairs) == 1:
+            pair = pairs[0]
+        else:
+            menu = QMenu(self)
+            choices = {menu.addAction(f"{self.doc.label(a)} → {self.doc.label(b)}   {gain(self.doc.values[a, b])}"):
+                       (a, b) for a, b in pairs}
+            pair = choices.get(menu.exec(self.cursor().pos()))
+            menu.deleteLater()
+            if not pair:
+                return
+        self.connections.setChecked(True)
+        self.pair_selected.emit(*pair)
+
     def _hint(self, text):
-        self.info.setText(text or self.summary)
+        hint = "Choose jacks above or click a module. Click a cable to edit it."
+        self.info.setText(text or (hint if self.connections.isChecked() else self.summary))
 
     def _filter_changed(self):
         for button, name in self.filters.items():
@@ -282,6 +381,8 @@ class SimpleRouting(QWidget):
                 button.setChecked(False)
             button.setText("Show All" if button.isChecked() else name)
         self.canvas.auto_fit = True
+        if self.connections.isChecked():
+            self.pair_selected.emit(None, None)
         self.refresh()
 
     def refresh(self):
@@ -306,7 +407,7 @@ class SimpleRouting(QWidget):
                 continue
             routes[src.module, dst.module, src.signal].append((a, b))
 
-        self.summary = "Scroll to zoom. Drag to pan. Hover over a cable for details. Click a module to open Classic."
+        self.summary = "Click a cable to edit it. Click a module to open Classic. Scroll to zoom, drag to pan."
         if unresolved:
             self.summary = f"Unresolved connections in Tracker: {unresolved}"
         self._hint("")

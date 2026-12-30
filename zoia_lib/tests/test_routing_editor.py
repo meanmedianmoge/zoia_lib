@@ -233,6 +233,92 @@ class TestRoutingEditor(unittest.TestCase):
         self.assertFalse(graph.modulation_only.isChecked())
         self.assertEqual(set(graph.blocks), {0, 3})
 
+    def test_block_wires_unconnected_modules_and_edits_arrow(self):
+        view = self.view
+        graph = view.simple
+        self.editor.showNormal()
+        view.tabs.setCurrentWidget(graph)
+        self.app.processEvents()
+        self.assertFalse(graph.blocks)
+        QTest.mouseClick(graph.connections, Qt.LeftButton)
+        for box, key in ((graph.output, "2.3"), (graph.input, "3.1")):
+            self.assertGreaterEqual(box.findData(key), 0)
+            box.activated.emit(box.findData(key))
+        self.assertEqual(graph.input.findData("3.0"), -1)
+        view.strength.spin.setValue(-8.25)
+        QTest.mouseClick(view.connect_button, Qt.LeftButton)
+        self.assertEqual(self.doc.values["2.3", "3.1"], 9175)
+        QTest.mouseClick(graph.connections, Qt.LeftButton)
+        self.app.processEvents()
+        link = graph.links[2, 3, "cv"]
+        canvas = graph.canvas
+        point = canvas.mapFromScene(link.path().pointAtPercent(.5))
+        QTest.mouseClick(canvas.viewport(), Qt.LeftButton, Qt.NoModifier, point)
+        self.assertTrue(graph.connections.isChecked())
+        self.assertEqual(view.connect_button.text(), "Disconnect")
+        view.strength.spin.setValue(-2.75)
+        self.assertEqual(self.doc.values["2.3", "3.1"], 9725)
+        QTest.mouseClick(view.connect_button, Qt.LeftButton)
+        self.assertFalse(graph.links)
+        view.undo.click()
+        self.assertEqual(self.doc.values["2.3", "3.1"], 9725)
+        view.redo.click()
+        self.assertFalse(self.editor.connections)
+        self.assertIs(view.tabs.currentWidget(), graph)
+
+    def test_block_audio_jack_menu_stays_in_block(self):
+        view = self.view
+        graph = view.simple
+        view._edit("0.0", "3.0", 9350)
+        view.tabs.setCurrentWidget(graph)
+        graph.audio_only.click()
+        graph.connections.click()
+
+        def choose_first():
+            menu = self.app.activePopupWidget()
+            menu.setActiveAction(menu.actions()[0])
+            QTest.keyClick(menu, Qt.Key_Return)
+
+        QTimer.singleShot(30, choose_first)
+        graph.canvas.picked.emit(0)
+        self.assertEqual(graph.output.currentData(), "0.0")
+        graph.input.activated.emit(graph.input.findData("3.0"))
+        self.assertEqual(view.strength.spin.value(), -6.5)
+        view.connect_button.click()
+        self.assertFalse(graph.links)
+        view.connect_button.click()
+        self.assertIn((0, 3, "audio"), graph.links)
+        self.assertIs(view.tabs.currentWidget(), graph)
+
+    def test_block_grouped_arrow_and_filters(self):
+        view = self.view
+        graph = view.simple
+        view._edit("2.3", "3.1", 9000)
+        view._edit("2.3", "3.2", 8000)
+        view.tabs.setCurrentWidget(graph)
+        graph.modulation_only.click()
+        link = graph.links[2, 3, "cv"]
+        self.assertEqual(len(link.pairs), 2)
+
+        def pick_second():
+            menu = self.app.activePopupWidget()
+            pos = menu.actionGeometry(menu.actions()[1]).center()
+            QTest.mouseMove(menu, pos)
+            QTest.mouseClick(menu, Qt.LeftButton, Qt.NoModifier, pos)
+            menu.close()
+
+        QTimer.singleShot(50, pick_second)
+        graph.canvas.cable_picked.emit(link.pairs)
+        self.assertEqual(graph.input.currentData(), "3.2")
+        self.assertEqual(view.strength.spin.value(), -20)
+        view.connect_button.click()
+        self.assertEqual(graph.links[2, 3, "cv"].pairs, [("2.3", "3.1")])
+        graph.audio_only.click()
+        self.assertTrue(view.selected.isHidden())
+        self.assertEqual(graph.output.findData("2.3"), -1)
+        self.assertGreaterEqual(graph.output.findData("0.0"), 0)
+        self.assertEqual(self.doc.values["2.3", "3.1"], 9000)
+
     def test_simple_routing_follows_edits_and_opens_classic(self):
         view = self.view
         view._edit("2.3", "3.1", 7356)
