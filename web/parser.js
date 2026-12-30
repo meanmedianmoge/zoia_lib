@@ -1,4 +1,10 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.2";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.3";
+
+const LEGACY_FUNCTION_IDS = {
+  15: [192], // Old Slope Filter, now I/Q.
+  16: [193], // Old experimental Poly Pitch, now Sync Gate.
+  17: [192, 15] // Slope Filter and I/Q used this ID in different builds.
+};
 
 export const COLORS = {
   1: ["Blue", "#4f6dff"], 2: ["Green", "#56a55d"], 3: ["Red", "#ef4c4c"],
@@ -173,10 +179,8 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
   for (const module of modules) {
     if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength) continue;
     const functionId = module.optionIndices[7];
-    // ZoiB 2.6.0 swapped the I/Q and Slope Filter IDs. Their saved knob
-    // counts differ, so we can recognize older records without rewriting IDs.
-    const alternate = functionId === 15 ? 17 : functionId === 17 ? 15 : null;
-    for (const candidate of [functionId, alternate]) {
+    // Match options, knob counts and wiring before interpreting a reused ID.
+    for (const candidate of [functionId, ...(LEGACY_FUNCTION_IDS[functionId] || [])]) {
       const layout = customLayouts[candidate];
       if (!layout || module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
           layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;

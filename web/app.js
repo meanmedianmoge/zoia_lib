@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.2";
-import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.2";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.2";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.2";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.2";
-import { createZip, readZip } from "./zip.js?v=0.19.2";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.3";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.3";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.3";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.3";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.3";
+import { createZip, readZip } from "./zip.js?v=0.19.3";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.2";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.3";
 
-const ASSET_VERSION = "0.19.2";
+const ASSET_VERSION = "0.19.3";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {

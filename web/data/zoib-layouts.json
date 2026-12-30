@@ -223,6 +223,159 @@
   "16": {
     "defaults": [
       0,
+      0,
+      0,
+      0
+    ],
+    "jacks": [
+      {
+        "default": 0,
+        "name": "request",
+        "type": "cv_in"
+      },
+      {
+        "name": "gate",
+        "type": "cv_out"
+      },
+      {
+        "name": "start",
+        "type": "cv_out"
+      },
+      {
+        "name": "end",
+        "type": "cv_out"
+      }
+    ],
+    "name": "Sync Gate",
+    "options": [
+      [
+        "transport",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "quantize",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32",
+          "immediate"
+        ]
+      ],
+      [
+        "duration note",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32"
+        ]
+      ],
+      [
+        "duration count",
+        [
+          "unlimited",
+          "1",
+          "2",
+          "3",
+          "4",
+          "6",
+          "8",
+          "12",
+          "16",
+          "32"
+        ]
+      ]
+    ]
+  },
+  "192": {
+    "defaults": [
+      0,
+      1,
+      1
+    ],
+    "jacks": [
+      {
+        "name": "audio in",
+        "type": "audio_in"
+      },
+      {
+        "default": 36988,
+        "name": "cutoff",
+        "type": "cv_in"
+      },
+      {
+        "mask": 1,
+        "name": "audio out",
+        "type": "audio_out",
+        "when": 2
+      },
+      {
+        "default": 0,
+        "mask": 2,
+        "name": "resonance",
+        "type": "cv_in",
+        "when": 2
+      },
+      {
+        "mask": 2,
+        "name": "audio out",
+        "type": "audio_out",
+        "when": 2
+      }
+    ],
+    "name": "Slope Filter",
+    "options": [
+      [
+        "mode",
+        [
+          "low-pass",
+          "high-pass"
+        ]
+      ],
+      [
+        "slope",
+        [
+          "12 dB/oct",
+          "24 dB/oct",
+          "48 dB/oct"
+        ]
+      ],
+      [
+        "resonance",
+        [
+          "off",
+          "on"
+        ]
+      ]
+    ]
+  },
+  "193": {
+    "defaults": [
+      0,
       3,
       0,
       0,
@@ -361,68 +514,6 @@
           "Fundamental",
           "Direct",
           "Phase"
-        ]
-      ]
-    ]
-  },
-  "17": {
-    "defaults": [
-      0,
-      1,
-      1
-    ],
-    "jacks": [
-      {
-        "name": "audio in",
-        "type": "audio_in"
-      },
-      {
-        "default": 36988,
-        "name": "cutoff",
-        "type": "cv_in"
-      },
-      {
-        "mask": 1,
-        "name": "audio out",
-        "type": "audio_out",
-        "when": 2
-      },
-      {
-        "default": 0,
-        "mask": 2,
-        "name": "resonance",
-        "type": "cv_in",
-        "when": 2
-      },
-      {
-        "mask": 2,
-        "name": "audio out",
-        "type": "audio_out",
-        "when": 2
-      }
-    ],
-    "name": "Slope Filter",
-    "options": [
-      [
-        "mode",
-        [
-          "low-pass",
-          "high-pass"
-        ]
-      ],
-      [
-        "slope",
-        [
-          "12 dB/oct",
-          "24 dB/oct",
-          "48 dB/oct"
-        ]
-      ],
-      [
-        "resonance",
-        [
-          "off",
-          "on"
         ]
       ]
     ]
