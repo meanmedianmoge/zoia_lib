@@ -209,7 +209,23 @@ def verified_archive(data: bytes) -> ZipFile:
     if sha256(data).hexdigest() != RELEASE_SHA256:
         raise ValueError(f"The ZIP does not match the ZoiB {VERSION} checksum. "
                          "Download a fresh copy in Getting Started.")
-    return ZipFile(BytesIO(data))
+    # The ZIP pin authenticates the bytes. Check the local catalogue too,
+    # before preparing any files or passing packages to the MIDI installer.
+    archive = ZipFile(BytesIO(data))
+    try:
+        if len(MODULE_PACKAGES) != len(EXTRAS) or set(MODULE_PACKAGES.values()) != set(EXTRAS):
+            raise ValueError("Incomplete or duplicate ZoiB module assignments.")
+        for fid, name in MODULE_PACKAGES.items():
+            path = package_path(name)
+            if path not in archive.namelist():
+                raise ValueError(f"Missing ZoiB module package {name}.")
+            actual = _card_module_id(f"{name}.ZPK", archive.read(path))
+            if actual != fid:
+                raise ValueError(f"{name} expected function ID {fid}, got {actual}.")
+    except Exception:
+        archive.close()
+        raise
+    return archive
 
 
 def prepare_release(data: bytes, destination: Path) -> Path:

@@ -13,6 +13,14 @@ from PySide6.QtWidgets import QApplication, QFileDialog
 
 from zoia_lib.backend import zoib, zoib_packages, zoib_release as release
 from zoia_lib.interface.ZOIALibrarian_midi import LiveEditorTab
+from zoia_lib.tests.zoib_fixtures import module_package
+
+
+def sample_package(name):
+    for fid, package in release.MODULE_PACKAGES.items():
+        if name == package:
+            return bytes(module_package(name.encode(), fid))
+    return (name.lower() + ".zpk").encode()
 
 
 def sample_zip():
@@ -21,7 +29,7 @@ def sample_zip():
         for name in release.SD_FILES:
             archive.writestr(f"{release.ARCHIVE}/sdcard/{name}", name)
         for name in release.PACKAGES:
-            archive.writestr(release.package_path(name), name.lower() + ".zpk")
+            archive.writestr(release.package_path(name), sample_package(name))
         archive.writestr(f"{release.ARCHIVE}/extras/other.zpk", b"unknown")
     return buffer.getvalue()
 
@@ -55,6 +63,21 @@ class TestRelease(unittest.TestCase):
              "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
         )
         self.assertEqual((second / "zoib/patchmid.zpk").read_bytes(), b"patchmid.zpk")
+
+    def test_swapped_fids_block_preparation_and_midi_install(self):
+        archive = self.root / "test.zip"
+        archive.write_bytes(self.data)
+        with patch.dict(release.MODULE_PACKAGES, {192: "PITCHCV", 193: "SLOPE"}):
+            with self.assertRaisesRegex(ValueError, "expected function ID"):
+                release.prepare_release(self.data, self.root)
+            with self.assertRaisesRegex(ValueError, "expected function ID"):
+                zoib_packages._release_files(archive, ["SLOPE"])
+        self.assertEqual(list(self.root.iterdir()), [archive])
+
+    def test_duplicate_package_assignment_is_rejected(self):
+        with patch.dict(release.MODULE_PACKAGES, {194: "SLOPE"}):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                release.prepare_release(self.data, self.root)
 
     def test_corrupt_release_writes_nothing(self):
         with self.assertRaisesRegex(ValueError, "checksum"):
@@ -139,7 +162,7 @@ class TestLiveGuide(unittest.TestCase):
                 self.assertFalse(self.guide.open_zip.isVisible())
                 self.assertIn("Getting Started", self.tab.package_source())
                 _, packages = zoib_packages._release_files(self.guide.archive, ["ZBASE", "PATCHMID", "SYNCGATE"])
-                self.assertEqual(packages, {"ZBASE": b"zbase.zpk", "PATCHMID": b"patchmid.zpk", "SYNCGATE": b"syncgate.zpk"})
+                self.assertEqual(packages, {"ZBASE": b"zbase.zpk", "PATCHMID": b"patchmid.zpk", "SYNCGATE": sample_package("SYNCGATE")})
 
     def test_download_with_local_reply_verifies_before_advancing(self):
         data = sample_zip()
@@ -184,7 +207,7 @@ class TestLiveGuide(unittest.TestCase):
             with patch.object(zoib_packages.requests, "get") as get:
                 for names in (release.REQUIRED_PACKAGES, release.EXTRAS):
                     _, files = zoib_packages._release_files(self.guide.archive, names)
-                    self.assertEqual(files, {name: (name.lower() + ".zpk").encode() for name in names})
+                    self.assertEqual(files, {name: sample_package(name) for name in names})
                 get.assert_not_called()
             self.guide.archive.unlink()
             self.assertIsNone(self.guide.archive)

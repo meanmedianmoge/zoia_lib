@@ -13,7 +13,8 @@ from zoia_lib.backend.patch_binary import PatchBinary, custom_function_ids
 from zoia_lib.backend.patch_encode import PatchEncoder
 from zoia_lib.backend.patch_save import PatchSave
 from zoia_lib.backend.patch_export import PatchExport
-from zoia_lib.backend.zoib_release import BUILD_ID, check_module_files
+from zoia_lib.backend.zoib_release import check_module_files
+from zoia_lib.tests.zoib_fixtures import module_package
 from zoia_lib.interface.ZOIALibrarian_bank import ZOIALibrarianBank
 from zoia_lib.interface.ZOIALibrarian_editor import PatchBuilderEditor, QInputDialog, QMessageBox
 from zoia_lib.interface.ZOIALibrarian_local import ZOIALibrarianLocal
@@ -163,24 +164,13 @@ class TestCustomSDExport(unittest.TestCase):
             custom_function_ids(image[:100])
 
     def test_duplicate_sd_claims_are_scoped_to_the_patch_and_valid_file_names(self):
-        def module(name, fid):
-            # Minimal ZPK v4 with one import, TEXT and DATA, and one fixup.
-            data = bytearray(88 + 12 + 3 * 12 + 32 + 128)
-            struct.pack_into("<4I16s4I8sI2H8s", data, 0, 0x024B505A, 4, len(data), 160,
-                             bytes.fromhex(BUILD_ID), 0, 2, 1, 0, name, 3, 0, 1, b"module")
-            struct.pack_into("<8sHH6I", data, 88, b"ZMOD", 2, 9, 1, 0, 32, 2, 32, 128)
-            data[-128] = 250
-            struct.pack_into("<II", data, len(data) - 128 + 0x5C, 0x444F4D5A, fid)
-            struct.pack_into("<I", data, 32, adler32(data[36:], adler32(data[:32])))
-            return data
-
         folder = self.card / "zoib"
         folder.mkdir()
-        (folder / "slope.zpk").write_bytes(module(b"SLOPE", 192))
-        (folder / "copy.zpk").write_bytes(module(b"SLOPE", 192))
-        (folder / "other.zpk").write_bytes(module(b"OTHER", 2))
+        (folder / "slope.zpk").write_bytes(module_package(b"SLOPE", 192))
+        (folder / "copy.zpk").write_bytes(module_package(b"SLOPE", 192))
+        (folder / "other.zpk").write_bytes(module_package(b"OTHER", 2))
         fake = folder / "fakeslp.zpk"
-        fake.write_bytes(module(b"FAKESLP", 192))
+        fake.write_bytes(module_package(b"FAKESLP", 192))
         issues = check_module_files(self.card, {192})
         collisions = [issue for issue in issues if "claim ID" in issue]
         self.assertEqual(len(collisions), 1)
