@@ -45,6 +45,49 @@ class TestCustomEditing(unittest.TestCase):
         image = PatchEncoder().encode(self.editor._build_patch_dict(), terminate_names=True)
         return PatchBinary().parse_data(image)
 
+    def test_transport_outputs_round_trip_and_protect_cables(self):
+        self.add(3)
+        ed = self.editor
+        original = self.round_trip()["modules"][0]
+        self.assertEqual(original["options_binary"], [3, 1, 0, 0, 0, 0, 0, 3])
+        resolve_offline_jacks([original])
+        self.assertEqual(len(original["blocks"]), 3)
+        self.assertEqual(len(stage_options(ed, 0, {4: 1}, live=object()).after["blocks"]), 7)
+        self.choose(4, 1)
+        self.add(16)
+        ed._add_connection(0, 6, 1, 0, 100, 0)
+        with self.assertRaisesRegex(ValueError, "Disconnect reset out"):
+            stage_options(ed, 0, {4: 0}, live=object())
+        doc = self.round_trip()
+        self.assertEqual(doc["connections"][0]["source"], "0.6")
+        module = doc["modules"][0]
+        self.assertEqual(module["options_binary"], [3, 1, 0, 0, 1, 0, 0, 3])
+        self.assertEqual(module["parameters_raw"], original["parameters_raw"])
+        resolve_offline_jacks([module])
+        self.assertEqual([k for k, v in module["blocks"].items() if v["type"] == "cv_out"],
+                         ["running [3]", "start [4]", "stop [5]", "reset out [6]"])
+
+    def test_transport_legacy_catalog_accepts_only_original_inputs(self):
+        self.add(3)
+        module = self.round_trip()["modules"][0]
+        resolve_offline_jacks([module])
+        self.catalog[3]["options"] = self.catalog[3]["options"][:4]
+        layout = matching_layouts(self.catalog, [module])[3]
+        self.assertEqual(len(layout["options"]), 4)
+        self.assertEqual(layout["defaults"], [3, 1, 0, 0])
+        self.assertEqual(len(layout["jacks"]), 3)
+        module["options_binary"][4] = 1
+        self.assertNotIn(3, matching_layouts(self.catalog, [module]))
+        self.catalog[3]["options"].pop()
+        self.assertNotIn(3, matching_layouts(self.catalog, []))
+
+    def test_transport_live_expansion_needs_free_pads(self):
+        self.add(3)
+        self.add(4)
+        with self.assertRaisesRegex(ValueError, "free pads"):
+            stage_options(self.editor, 0, {4: 1}, live=object())
+        self.assertEqual(self.round_trip()["modules"][0]["options_binary"][4], 0)
+
     def test_sync_gate_transport_and_duration(self):
         self.add(16)
         for i, value in enumerate([15, 7, 6, 9]):
@@ -54,6 +97,19 @@ class TestCustomEditing(unittest.TestCase):
         resolve_offline_jacks([module])
         self.assertEqual(module["type"], "Sync Gate")
         self.assertEqual(len(module["blocks"]), 4)
+
+    def test_poly_pitch_auto_and_legacy_detection(self):
+        self.add(193)
+        module = self.round_trip()["modules"][0]
+        resolve_offline_jacks([module])
+        self.assertEqual(module["options_binary"][5], 3)
+        self.assertEqual(module["zoib_options"][5][1][3], "Auto")
+        self.catalog[193]["options"][5][1].pop()
+        self.assertNotIn(193, matching_layouts(self.catalog, [module]))
+        module["options_binary"][5] = 2
+        legacy = matching_layouts(self.catalog, [module])[193]
+        self.assertEqual(legacy["defaults"][5], 0)
+        self.assertEqual(legacy["options"][5][1], ["Fundamental", "Direct", "Phase"])
 
     def test_poly_pitch_options_and_conditional_outputs(self):
         self.add(193)

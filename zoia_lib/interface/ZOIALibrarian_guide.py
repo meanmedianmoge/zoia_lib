@@ -126,7 +126,11 @@ without writing to the card. For updates to active packages, save your edits, re
 after verification and click <b>Check Again</b>.</p>
 <p><b>Want more modules?</b> Choose <b>Install Extras…</b>. Check only the modules
 you want. You can try inactive packages until reboot or save them to the card.
-For Sync LFO, add Transport to drive it. NAM and IR Room require a ZOIA pedal
+Sync LFO and Sync Gate follow Transport. Enable Transport’s <b>outputs</b> option
+to patch running, start, stop and reset to other modules.
+Experimental <b>Poly Pitch</b> provides up to six pitch CVs with optional gates.
+If your 2.6.0 ZIP predates Poly Pitch, download it again.</p>
+<p>NAM and IR Room require a ZOIA pedal
 and separate .ZNA or .ZIR files. Before updating IR Room, run
 <code>zoib ir compile hall.wav HALL.ZIR</code> for each response and copy
 the results to /ZOIB/ using the original filename stems.

@@ -51,7 +51,8 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(
             {p.relative_to(optional).as_posix() for p in optional.rglob("*.zpk")},
             {"modules/repitch.zpk", "modules/sync_lfo.zpk", "modules/transprt.zpk", "modules/slope.zpk",
-             "modules/iq.zpk", "modules/syncgate.zpk", "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
+             "modules/iq.zpk", "modules/syncgate.zpk", "modules/pitchcv.zpk",
+             "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
         )
         self.assertEqual((second / "zoib/patchmid.zpk").read_bytes(), b"patchmid.zpk")
 

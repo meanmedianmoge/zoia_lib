@@ -186,6 +186,16 @@ matching v4 builds. Keep your patches, assets and settings. The resident
 firmware is unchanged. Reboot and click **Check Again**. MIDI package
 installation requires the matching loader.
 
+If you downloaded 2.6.0 before Poly Pitch was included, download it again
+in **Getting Started**. In **Install Extras…**, select the modules you use.
+
+- **Transport** keeps its three inputs by default. Turn on **outputs** to add
+  running, start, stop and reset CV outputs. Sync LFO and Sync Gate follow the
+  named Transport without patch cables.
+- **Poly Pitch** (experimental) converts audio into up to six pitch CVs with
+  optional gates. New instances use **Auto** detection, which selects
+  Fundamental for one voice and Phase for two to six voices.
+
 Live editing uses PatchMid. Remove any standalone `patch.zpk` before rebooting.
 
 In **Live Editor**, click **Metrics…** to take a single

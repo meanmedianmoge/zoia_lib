@@ -76,6 +76,18 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(self.sdk.zoib_sd_get.call_count, 5)
         self.assertFalse(self.info.different)
 
+    def test_stage_transport_update_and_poly_pitch_together_for_reboot(self):
+        self.info.packages["TRANSPRT"] = 0x0A323B84
+        self.card["TRANSPRT.ZPK"] = b"previous transport"
+        message = self.install(extras=("TRANSPRT", "PITCHCV"))
+        self.assertIn("Reboot ZOIA to activate TRANSPRT, PITCHCV", message)
+        self.assertFalse(self.loads)
+        self.assertEqual(self.card["TRANSPRT.ZPK"], b"TRANSPRT")
+        self.assertEqual(self.card["PITCHCV.ZPK"], b"PITCHCV")
+        backup, = self.root.glob("*/TRANSPRT.ZPK")
+        self.assertEqual(backup.read_bytes(), b"previous transport")
+        self.assertEqual(release.MODULE_PACKAGES[193], "PITCHCV")
+
     def test_required_install_ignores_optional_versions_and_unknown_files(self):
         self.info.packages.update(CONV=0, OTHER=0)
         self.card.update({"CONV.ZPK": b"old", "OTHER.ZPK": b"unknown"})

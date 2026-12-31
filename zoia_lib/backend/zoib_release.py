@@ -15,7 +15,7 @@ PROJECT = "https://github.com/meanmedianmoge/ZoiB"
 VERSION = "2.6.0"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "f15b50ec91f5d97ff4533a34d37dc101808a82b0023417c42de24ed73f0be1e5"
+RELEASE_SHA256 = "ff11acdd453478aec1ea4dfcf9c01a6711f585bcc69abf86ee070fdfaeed78dc"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,
@@ -48,7 +48,8 @@ PACKAGES = {
     "PANEL": Package("Panel", 0x79DA134B, REQUIRED, "Front panel control over MIDI · Preview"),
     "SDMIDI": Package("SdMIDI", 0x76110DEB, REQUIRED, "SD file transfers over MIDI · Preview"),
     "REPITCH": Package("Repitch", 0x5607B98E, MODULE, "Pitch shifter", "sdcard/zoib"),
-    "TRANSPRT": Package("Transport", 0x0A323B84, MODULE, "Tempo and transport master", "sdcard/zoib"),
+    "TRANSPRT": Package("Transport", 0x690EB889, MODULE, "Tempo master with optional transport CV outputs", "sdcard/zoib"),
+    "PITCHCV": Package("Poly Pitch", 0xC47E4D30, MODULE, "One to six pitch CVs with optional gates · Experimental"),
     "SYNC_LFO": Package("Sync LFO", 0x5E789A45, MODULE, "Modulation synced to Transport", "sdcard/zoib"),
     "SYNCGATE": Package("Sync Gate", 0x0F6B9EBD, MODULE, "Quantized gates synced to Transport · Experimental"),
     "SLOPE": Package("Slope Filter", 0x0FF0B7B9, MODULE, "Low-pass or high-pass filter · Preview"),
@@ -64,7 +65,8 @@ REQUIRED_PACKAGES = {name: pkg.crc for name, pkg in PACKAGES.items() if pkg.grou
 EXTRAS = {name: pkg for name, pkg in PACKAGES.items() if pkg.group in (MODULE, PEDAL)}
 SD_FILES = (FIRMWARE, "zoib/boot.zbx")
 # A native patch stores function IDs, without package names or checksums.
-MODULE_PACKAGES = {2: "REPITCH", 3: "TRANSPRT", 4: "SYNC_LFO", 9: "CONV", 14: "NAM", 15: "IQ", 16: "SYNCGATE", 192: "SLOPE"}
+MODULE_PACKAGES = {2: "REPITCH", 3: "TRANSPRT", 4: "SYNC_LFO", 9: "CONV", 14: "NAM",
+                   15: "IQ", 16: "SYNCGATE", 192: "SLOPE", 193: "PITCHCV"}
 MODULE_RECOVERY = (
     "Restore the missing .zpk files in /ZOIB/ on the SD card. Reboot with the card inserted "
     "or choose “Load modules from SD” in the ZoiB picker. Then reload the original patch."
@@ -205,7 +207,8 @@ def package_path(name):
 
 def verified_archive(data: bytes) -> ZipFile:
     if sha256(data).hexdigest() != RELEASE_SHA256:
-        raise ValueError(f"The ZIP does not match the ZoiB {VERSION} checksum.")
+        raise ValueError(f"The ZIP does not match the ZoiB {VERSION} checksum. "
+                         "Download a fresh copy in Getting Started.")
     return ZipFile(BytesIO(data))
 
 

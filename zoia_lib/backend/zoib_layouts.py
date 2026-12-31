@@ -66,13 +66,28 @@ def matching_layouts(catalog, modules):
         layout = definitions.get(str(fid))
         if not layout or layout["name"] != entry["name"]:
             continue
-        if layout["options"] != [list(pair) for pair in entry["options"]]:
+        advertised = [list(pair) for pair in entry["options"]]
+        # Earlier Transport has the same three inputs and no outputs switch.
+        # Only accept that exact predecessor, never an arbitrary option prefix.
+        if (fid == 3 and layout["name"] == "Transport"
+                and len(advertised) == 4
+                and layout["options"] == advertised + [["outputs", ["off", "on"]]]):
+            layout = dict(layout, options=advertised, defaults=layout["defaults"][:4],
+                          jacks=layout["jacks"][:3])
+        # Auto was appended without changing any jacks or saved indices.
+        if (fid == 193 and layout["name"] == "Poly Pitch"
+                and advertised == layout["options"][:-1] + [
+                    ["detection", ["Fundamental", "Direct", "Phase"]]]
+                and layout["options"][-1] == ["detection", ["Fundamental", "Direct", "Phase", "Auto"]]):
+            layout = dict(layout, options=advertised, defaults=layout["defaults"][:-1] + [0])
+        if layout["options"] != advertised:
             continue
         for module in modules:
             if module.get("function_id") != fid:
                 continue
             options = module["options_binary"]
             if (not module.get("zoib_jacks") or module["size_of_saveable_data"]
+                    or (fid == 3 and any(options[len(advertised):7]))
                     or any(options[i] >= len(values) for i, (_, values) in enumerate(entry["options"]))
                     or active_blocks(layout, options) != module["blocks"]):
                 break
