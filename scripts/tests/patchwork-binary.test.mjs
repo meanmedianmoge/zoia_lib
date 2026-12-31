@@ -123,3 +123,41 @@ test("leaves reused IDs unresolved when neither layout matches", () => {
   assert.equal(patch.modules[0].type, "ZoiB Custom #16");
   assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
 });
+
+test("round-trips original and enabled Transport CV outputs, preserving input values and routes", () => {
+  const raw = [13093, 65535, 0];
+  const original = customFixture(3, [3, 1, 0, 0, 0, 0, 0], raw);
+  const before = parse(original);
+  const module = before.modules[0];
+  assert.equal(module.type, "Transport");
+  assert.equal(module.blocks.length, 3);
+  assert.deepEqual(new Uint8Array(edit(original, before)), new Uint8Array(original));
+
+  const enabled = editModuleConfigurations(original, before, [{
+    name: "", page: 0, position: 0, colorId: 1, parameters: raw, optionIndices: [3, 1, 0, 0, 1, 0, 0, 3]
+  }]);
+  const configured = parse(enabled);
+  const buffer = edit(enabled, configured, { connections: [{
+    sourceModule: 0, sourceBlock: 6, destinationModule: 0, destinationBlock: 2, strengthRaw: 10000
+  }] });
+  const reparsed = parse(buffer);
+  assert.deepEqual(reparsed.modules[0].blocks.filter(({ type }) => type === "cv_out").map(({ label }) => label),
+    ["running", "start", "stop", "reset out"]);
+  assert.deepEqual(reparsed.modules[0].parameters.map(({ raw }) => raw), raw);
+  assert.equal(reparsed.connections[0].sourceBlockName, "reset out");
+  assert.deepEqual(new Uint8Array(edit(buffer, reparsed)), new Uint8Array(buffer));
+});
+
+test("preserves Poly Pitch detection indices and scopes Auto to the current function ID", () => {
+  assert.equal(layouts[193].defaults[5], 3);
+  for (const detection of [0, 1, 2, 3]) {
+    const current = customFixture(193, [1, 3, 0, 0, 0, detection, 0], []);
+    const patch = parse(current);
+    assert.equal(patch.modules[0].customLayout.options[5][1][detection], ["Fundamental", "Direct", "Phase", "Auto"][detection]);
+    assert.deepEqual(new Uint8Array(edit(current, patch)), new Uint8Array(current));
+  }
+  const legacy = parse(customFixture(16, [1, 3, 0, 0, 0, 2, 0], [])).modules[0];
+  assert.deepEqual(legacy.customLayout.options[5][1], ["Fundamental", "Direct", "Phase"]);
+  const unknown = parse(customFixture(16, [1, 3, 0, 0, 0, 3, 0], [])).modules[0];
+  assert.equal(unknown.type, "ZoiB Custom #16");
+});

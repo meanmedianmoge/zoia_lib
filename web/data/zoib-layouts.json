@@ -39,6 +39,7 @@
       3,
       1,
       0,
+      0,
       0
     ],
     "jacks": [
@@ -56,6 +57,30 @@
         "default": 0,
         "name": "reset",
         "type": "cv_in"
+      },
+      {
+        "mask": 2,
+        "name": "running",
+        "type": "cv_out",
+        "when": 4
+      },
+      {
+        "mask": 2,
+        "name": "start",
+        "type": "cv_out",
+        "when": 4
+      },
+      {
+        "mask": 2,
+        "name": "stop",
+        "type": "cv_out",
+        "when": 4
+      },
+      {
+        "mask": 2,
+        "name": "reset out",
+        "type": "cv_out",
+        "when": 4
       }
     ],
     "name": "Transport",
@@ -110,6 +135,13 @@
           "tap",
           "midi in",
           "midi out"
+        ]
+      ],
+      [
+        "outputs",
+        [
+          "off",
+          "on"
         ]
       ]
     ]
@@ -380,7 +412,7 @@
       0,
       0,
       0,
-      0
+      3
     ],
     "jacks": [
       {
@@ -513,7 +545,8 @@
         [
           "Fundamental",
           "Direct",
-          "Phase"
+          "Phase",
+          "Auto"
         ]
       ]
     ]

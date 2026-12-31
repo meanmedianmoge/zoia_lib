@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.4";
-import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.4";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.4";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.4";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.4";
-import { createZip, readZip } from "./zip.js?v=0.19.4";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.5";
+import { createEmptyPatch, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.5";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.5";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.5";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.5";
+import { createZip, readZip } from "./zip.js?v=0.19.5";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.4";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.5";
 
-const ASSET_VERSION = "0.19.4";
+const ASSET_VERSION = "0.19.5";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -958,7 +958,7 @@ function setModuleOption(index, offset, value) {
       const matches = blocks.filter((block) => block.label === old.label && block.type === old.type);
       if (matches.length === 1 && previous.filter((block) => block.label === old.label && block.type === old.type).length === 1) return matches[0].position;
     }
-    throw new Error("Disconnect the affected jack before changing this option.");
+    throw new Error(`Disconnect ${old?.label || old?.name || "the affected jack"} before changing this option.`);
   };
   for (const star of fullEditorDraft.starred.filter((item) => item.module === index)) {
     const was = relevant(previous, star.block, "_in");

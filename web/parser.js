@@ -1,4 +1,4 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.4";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.5";
 
 const LEGACY_FUNCTION_IDS = {
   15: [192], // Old Slope Filter, now I/Q.
@@ -181,7 +181,15 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
     const functionId = module.optionIndices[7];
     // Match options, knob counts and wiring before interpreting a reused ID.
     for (const candidate of [functionId, ...(LEGACY_FUNCTION_IDS[functionId] || [])]) {
-      const layout = customLayouts[candidate];
+      let layout = customLayouts[candidate];
+      if (functionId === 16 && candidate === 193 && layout?.options[5]?.[1][3] === "Auto") {
+        // The older Poly Pitch at ID 16 used detection values 0–2.
+        layout = {
+          ...layout,
+          defaults: [...layout.defaults.slice(0, 5), 0],
+          options: [...layout.options.slice(0, 5), ["detection", layout.options[5][1].slice(0, 3)]]
+        };
+      }
       if (!layout || module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
           layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
       const blocks = customBlocks(layout, module.optionIndices);
