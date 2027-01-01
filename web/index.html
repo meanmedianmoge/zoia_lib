@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#e8ebef">
     <meta name="description" content="Open, edit, and organize Empress Effects ZOIA patches in your browser.">
     <title>ZOIA Patchwork</title>
-    <link rel="stylesheet" href="styles.css?v=0.19.5">
+    <link rel="stylesheet" href="styles.css?v=0.19.6">
   </head>
   <body>
     <header class="topbar">
@@ -272,8 +272,9 @@
             <button class="button secondary" id="editor-review" type="button">Review changes</button>
           </div>
         </div>
-        <p class="editor-custom-notice" id="editor-custom-notice" hidden>Offline layouts are available for supported ZoiB 2.6.0 modules. Load custom patches with the matching ZoiB packages.</p>
+        <p class="editor-custom-notice" id="editor-custom-notice" hidden>Offline layouts are available for supported ZoiB 2.6.2 modules. Load custom patches with the matching ZoiB packages.</p>
         <p class="editor-custom-notice" id="editor-legacy-notice" hidden>This patch uses older ZoiB function IDs. Patchwork keeps the saved IDs on export. Use packages that match the patch, or recreate the affected modules and wiring for the new build.</p>
+        <p class="editor-custom-notice" id="editor-ambiguous-notice" hidden>Function ID 17 can represent Buffer or an older I/Q. Patchwork preserves the saved record and leaves its module options unavailable when both layouts fit.</p>
         <div class="editor-workbench" id="editor-classic">
           <aside class="editor-pane editor-catalog-pane">
             <div class="editor-pane-head"><h3>Module catalog</h3></div>
@@ -288,6 +289,7 @@
             <div class="module-list-actions">
               <button type="button" id="editor-module-up" aria-label="Move module up">↑</button>
               <button type="button" id="editor-module-down" aria-label="Move module down">↓</button>
+              <button type="button" id="editor-module-duplicate">Duplicate</button>
               <button type="button" id="editor-module-remove">Remove selected</button>
             </div>
           </section>
@@ -301,7 +303,7 @@
                 <label><span>Page</span><input id="full-editor-page" type="number" min="1" max="64"></label>
                 <label><span>Grid position</span><input id="full-editor-position" type="number" min="1" max="40"></label>
               </div>
-              <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Module options</span><span id="full-editor-option-count"></span></div><div class="insert-option-list full-editor-options" id="full-editor-options"></div></section>
+              <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Module options</span><span id="full-editor-option-count"></span><button type="button" class="button secondary" id="full-editor-reset">Reset defaults</button></div><div class="insert-option-list full-editor-options" id="full-editor-options"></div></section>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Saved parameters</span><span id="full-editor-parameter-count"></span></div><div class="module-parameter-editor" id="full-editor-parameters"></div></section>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Connections</span><span id="full-editor-route-count"></span></div><div class="full-route-builder"><select id="full-route-direction" aria-label="Route direction"><option value="out">This module →</option><option value="in">→ This module</option></select><select id="full-route-other" aria-label="Other module"></select><select id="full-route-source-block" aria-label="Source jack"></select><select id="full-route-destination-block" aria-label="Destination jack"></select><input id="full-route-strength" type="number" min="-200" max="200" step="0.01" value="100" aria-label="Strength percent"><button class="button secondary" id="full-add-route" type="button">Add</button></div><div class="full-route-list" id="full-editor-routes"></div></section>
             </div>
@@ -312,6 +314,7 @@
           <form method="dialog">
             <h2>Review changes</h2>
             <ul id="editor-review-list"></ul>
+            <button class="danger-button" id="editor-discard" type="button">Discard draft changes</button>
             <button class="button secondary" type="submit">Close</button>
           </form>
         </dialog>
@@ -485,9 +488,9 @@
     </dialog>
 
     <footer class="app-status">
-      <span>Patchwork v0.19.5 · Browser companion to ZOIA Librarian</span>
+      <span>Patchwork v0.19.6 · Browser companion to ZOIA Librarian</span>
       <span>Not affiliated with Empress Effects. <a class="github-link" href="https://github.com/meanmedianmoge/zoia_lib" target="_blank" rel="noreferrer">Source ↗</a></span>
     </footer>
-    <script type="module" src="app.js?v=0.19.5"></script>
+    <script type="module" src="app.js?v=0.19.6"></script>
   </body>
 </html>

@@ -152,12 +152,28 @@
       0,
       0,
       0,
+      0,
+      0,
       0
     ],
     "jacks": [
       {
         "name": "out",
         "type": "cv_out"
+      },
+      {
+        "default": 32768,
+        "mask": 2,
+        "name": "phase",
+        "type": "cv_in",
+        "when": 5
+      },
+      {
+        "default": 32768,
+        "mask": 2,
+        "name": "swing",
+        "type": "cv_in",
+        "when": 6
       }
     ],
     "name": "Sync LFO",
@@ -229,6 +245,20 @@
           "N",
           "O",
           "P"
+        ]
+      ],
+      [
+        "phase input",
+        [
+          "off",
+          "on"
+        ]
+      ],
+      [
+        "swing control",
+        [
+          "off",
+          "on"
         ]
       ]
     ]
@@ -339,6 +369,194 @@
           "12",
           "16",
           "32"
+        ]
+      ]
+    ]
+  },
+  "17": {
+    "defaults": [
+      0,
+      1
+    ],
+    "jacks": [
+      {
+        "name": "audio in",
+        "type": "audio_in"
+      }
+    ],
+    "name": "Buffer",
+    "options": [
+      [
+        "buffer",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "max time",
+        [
+          "100 ms",
+          "1 s",
+          "2 s",
+          "4 s",
+          "8 s",
+          "16 s"
+        ]
+      ]
+    ]
+  },
+  "18": {
+    "defaults": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "jacks": [
+      {
+        "default": 16384,
+        "mask": 1,
+        "name": "time",
+        "type": "cv_in",
+        "when": 1
+      },
+      {
+        "default": 0,
+        "mask": 254,
+        "name": "spread",
+        "type": "cv_in",
+        "when": 2
+      },
+      {
+        "name": "audio out",
+        "type": "audio_out"
+      },
+      {
+        "default": 0,
+        "mask": 254,
+        "name": "gain shape",
+        "type": "cv_in",
+        "when": 2
+      }
+    ],
+    "name": "Head",
+    "options": [
+      [
+        "buffer",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "mode",
+        [
+          "delay",
+          "sync"
+        ]
+      ],
+      [
+        "heads",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      ],
+      [
+        "transport",
+        [
+          "A",
+          "B",
+          "C",
+          "D",
+          "E",
+          "F",
+          "G",
+          "H",
+          "I",
+          "J",
+          "K",
+          "L",
+          "M",
+          "N",
+          "O",
+          "P"
+        ]
+      ],
+      [
+        "note",
+        [
+          "1/4",
+          "bar",
+          "1/1",
+          "1/2",
+          "1/8",
+          "1/16",
+          "1/32"
+        ]
+      ],
+      [
+        "mul",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
+        ]
+      ],
+      [
+        "div",
+        [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8"
         ]
       ]
     ]

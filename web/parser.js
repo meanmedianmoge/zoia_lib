@@ -1,9 +1,9 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.5";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.6";
 
 const LEGACY_FUNCTION_IDS = {
   15: [192], // Old Slope Filter, now I/Q.
   16: [193], // Old experimental Poly Pitch, now Sync Gate.
-  17: [192, 15] // Slope Filter and I/Q used this ID in different builds.
+  17: [192, 15] // Slope Filter and I/Q used this ID before Buffer.
 };
 
 export const COLORS = {
@@ -180,6 +180,7 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
     if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength) continue;
     const functionId = module.optionIndices[7];
     // Match options, knob counts and wiring before interpreting a reused ID.
+    const layouts = [];
     for (const candidate of [functionId, ...(LEGACY_FUNCTION_IDS[functionId] || [])]) {
       let layout = customLayouts[candidate];
       if (functionId === 16 && candidate === 193 && layout?.options[5]?.[1][3] === "Auto") {
@@ -198,15 +199,24 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
           connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
             (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
           starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
-      module.type = layout.name;
-      module.displayName = module.customName || layout.name;
-      module.blocks = blocks;
-      module.customLayout = layout;
-      module.legacyFunctionId = candidate !== functionId;
-      module.footprint = Math.max(1, blocks.length);
-      blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
-      break;
+      layouts.push({ candidate, layout, blocks });
     }
+    // Buffer A at 100 ms and older I/Q can have identical option bytes and
+    // knob counts. A cable from I/Q disambiguates them. Otherwise keep the
+    // raw module editable without guessing a layout.
+    if (layouts.length > 1) {
+      module.ambiguousCustomLayout = true;
+      module.footprint = Math.max(...layouts.map(({ blocks }) => blocks.length));
+    }
+    if (layouts.length !== 1) continue;
+    const [{ candidate, layout, blocks }] = layouts;
+    module.type = layout.name;
+    module.displayName = module.customName || layout.name;
+    module.blocks = blocks;
+    module.customLayout = layout;
+    module.legacyFunctionId = candidate !== functionId;
+    module.footprint = Math.max(1, blocks.length);
+    blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
   }
   for (const star of starred) {
     const module = modules[star.module];

@@ -85,6 +85,11 @@ export function insertModule(buffer, patch, { typeId, definition, page, position
   const recordBytes = new Uint8Array(record);
   optionIndices.slice(0, 8).forEach((value, index) => { recordBytes[32 + index] = Number(value) || 0; });
   parameterValues.forEach((value, index) => view.setInt32((10 + index) * 4, value, true));
+  return appendModuleRecord(buffer, patch, record, colorId);
+}
+
+function appendModuleRecord(buffer, patch, record, colorId) {
+  if (patch.modules.length >= 512) throw new Error("A patch can hold up to 512 modules.");
   const extraColorBytes = patch.sections.hasTrailingColors ? 4 : 0;
   const addedBytes = record.byteLength + extraColorBytes;
   const oldEnd = patch.sections.dataEndOffset; const newEnd = oldEnd + addedBytes;
@@ -102,6 +107,40 @@ export function insertModule(buffer, patch, { typeId, definition, page, position
   outputView.setInt32(20, patch.modules.length + 1, true);
   outputView.setInt32(0, newEnd / 4, true);
   return output;
+}
+
+export function nextFreeCc(starred) {
+  const used = new Set(starred.map(({ midiCc }) => midiCc));
+  for (let cc = 0; cc < 128; cc += 1) {
+    if (!used.has(cc)) return cc;
+  }
+  return null;
+}
+
+export function duplicateModule(buffer, patch, index, placement, parse) {
+  const source = patch.modules[index];
+  if (!source || source.panel) throw new Error("Choose a module on an editable page.");
+  if (source.nameOffset === null || source.ambiguousCustomLayout || (source.typeId === 250 && !source.customLayout)) {
+    throw new Error("This module needs a known layout before it can be duplicated.");
+  }
+  const record = buffer.slice(source.recordOffset, source.recordOffset + source.recordLength);
+  const view = new DataView(record);
+  view.setInt32(12, placement.page, true);
+  view.setInt32(20, placement.position, true);
+  const extended = appendModuleRecord(buffer, patch, record, source.colorId);
+  const parsed = parse(extended);
+  const last = parsed.modules.length - 1;
+  const order = parsed.modules.slice(0, last).map(({ number }) => number);
+  order.splice(index + 1, 0, last);
+
+  const stars = [...parsed.starred];
+  for (const star of parsed.starred.filter(({ module }) => module === index)) {
+    const named = source.blocks.some((block) => block.isParam && [block.position].flat().includes(star.block));
+    stars.push({ ...star, module: last, midiCc: named ? nextFreeCc(stars) : null });
+  }
+  return editLayoutAndRoutes(extended, parsed, {
+    modules: parsed.modules, connections: parsed.connections, starred: stars, order
+  });
 }
 
 export function editLayoutAndRoutes(buffer, patch, {
@@ -138,6 +177,7 @@ export function editLayoutAndRoutes(buffer, patch, {
   const indices = new Map(chosen.map((number, index) => [number, index]));
   const routes = connections.filter((route) => indices.has(route.sourceModule) && indices.has(route.destinationModule));
   const stars = (starred ?? patch.starred).filter((star) => indices.has(star.module));
+  if (stars.length >= 1024) throw new Error("A patch can hold up to 1023 starred parameter records.");
   const colorEnd = hasTrailingColors ? colorStartOffset + patch.modules.length * 4 : colorStartOffset;
   const tail = new Uint8Array(placed, colorEnd, Math.max(0, dataEndOffset - colorEnd));
   const output = new ArrayBuffer(placed.byteLength);
