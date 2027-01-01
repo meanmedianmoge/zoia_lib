@@ -85,19 +85,14 @@ test("recognizes Sync Gate options and jack directions at ID 16", () => {
   assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
 });
 
-test("matches every editable ZoiB layout to the 2.6.2 function ID registry", () => {
-  const expected = {
-    2: "Repitch", 3: "Transport", 4: "Sync LFO", 15: "I/Q", 16: "Sync Gate",
-    17: "Buffer", 18: "Head", 192: "Slope Filter", 193: "Poly Pitch"
-  };
-  assert.deepEqual(Object.fromEntries(Object.entries(layouts).map(([id, { name }]) => [id, name])), expected);
-  for (const [id, name] of Object.entries(expected)) {
-    const layout = layouts[id];
+test("round-trips the layouts generated from the shared ZoiB registry", () => {
+  assert.ok(Object.keys(layouts).length);
+  for (const [id, layout] of Object.entries(layouts)) {
     const options = [...layout.defaults, ...Array(7 - layout.defaults.length).fill(0)];
     const parameters = customBlocks(layout, options).filter(({ isParam }) => isParam).map(({ default: raw }) => raw);
     const buffer = customFixture(Number(id), options, parameters);
     const patch = parse(buffer);
-    assert.equal(patch.modules[0].type, name);
+    assert.equal(patch.modules[0].type, layout.name);
     assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
   }
 

@@ -83,3 +83,19 @@ either fork or clone the repo to get started. Some useful tools include:
 - Matthew Allen - initial UI frames and app planning
 - Special thanks to Steve Bragg and the entire Empress Effects team for supporting this work!
 - Additional thanks to our beta testers, bug reporters, and user story writers
+
+
+## Patchwork catalogs
+
+The Pages build checks the committed browser catalogs before publishing. The stock catalog comes from Librarian’s module index. The custom catalog comes from the native module descriptors in the ZoiB commit pinned by `scripts/zoib-revision.txt`. The generator checks descriptor ownership using ZoiB’s shared FID registry and its own registry parser.
+
+To regenerate the catalogs on Linux, use a clean ZoiB checkout at the pinned revision and run these commands from the Patchwork repository. Replace `/path/to/ZoiB` with that checkout.
+
+```sh
+make -C /path/to/ZoiB/src .obj/host/native/native.inc
+python3 -B scripts/build_web_module_catalog.py \
+  --zoib-source /path/to/ZoiB \
+  --native-library /path/to/ZoiB/src/.obj/host/native/libzhost.so
+```
+
+Pass `--check` to verify without writing. To update ZoiB, update the pinned revision and regenerate the catalogs together.

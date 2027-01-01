@@ -5,6 +5,8 @@ on:
     branches: [main, master, test]
     paths:
       - "web/**"
+      - "scripts/**"
+      - "zoia_lib/common/schemas/ModuleIndex.json"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -26,6 +28,35 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Read the pinned ZoiB revision
+        id: zoib
+        run: |
+          revision=$(cat scripts/zoib-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Check out ZoiB
+        uses: actions/checkout@v6
+        with:
+          repository: meanmedianmoge/ZoiB
+          ref: ${{ steps.zoib.outputs.revision }}
+          path: .zoib-source
+          persist-credentials: false
+      - name: Build the native ZoiB catalog
+        run: make -C .zoib-source/src -j2 .obj/host/native/native.inc
+      - name: Check the browser catalogs
+        run: |
+          python3 -B scripts/build_web_module_catalog.py \
+            --zoib-source .zoib-source \
+            --native-library .zoib-source/src/.obj/host/native/libzhost.so \
+            --check
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test browser patch binaries
+        run: node --test scripts/tests/patchwork-binary.test.mjs
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload static site

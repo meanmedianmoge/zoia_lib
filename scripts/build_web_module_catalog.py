@@ -1,16 +1,22 @@
-"""Build the browser module catalog from the desktop editor schema."""
+"""Generate the browser catalogs from Librarian’s stock schema and pinned ZoiB source."""
 
+import argparse
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "zoia_lib/common/schemas/ModuleIndex.json"
-TARGET = ROOT / "web/data/modules.json"
+DATA = ROOT / "web/data"
+ZOIB_REVISION = Path(__file__).with_name("zoib-revision.txt")
 
 
-def main():
-    source = json.loads(SOURCE.read_text())
+def stock_catalog():
+    source = json.loads(SOURCE.read_text(encoding="utf-8"))
     catalog = {}
     for module_id, module in source.items():
         blocks = []
@@ -31,8 +37,87 @@ def main():
             "options": module.get("options", {}),
             "blocks": blocks,
         }
-    TARGET.write_text(json.dumps(catalog, separators=(",", ":")) + "\n")
-    TARGET.with_name("zoib-layouts.json").write_text(SOURCE.with_name("ZoiBLayouts.json").read_text())
+    return json.dumps(catalog, separators=(",", ":")) + "\n"
+
+
+def zoib_catalog(checkout, library):
+    revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    if revision != ZOIB_REVISION.read_text(encoding="ascii").strip():
+        raise ValueError(f"ZoiB checkout is at {revision}; use the revision in {ZOIB_REVISION.name}.")
+    modified = subprocess.check_output(
+        ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=no"], text=True
+    )
+    if modified:
+        raise ValueError("Use a clean ZoiB source checkout to generate the catalog.")
+
+    src = checkout / "src"
+    makefile = (src / "Makefile").read_text(encoding="utf-8")
+    firmware = re.search(r"^export FW_VERSION\s*:=\s*([0-9]{4})\s*$", makefile, re.M)
+    if not firmware:
+        raise ValueError("ZoiB Makefile does not declare its firmware version.")
+    # ZoiB's build tooling normally receives FW_VERSION through its Makefile.
+    os.environ["FW_VERSION"] = firmware[1]
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(src / "build"))
+    import fids
+    from package_docs import readme
+    from zhost import Host
+    from zpk import module_target
+
+    # Match the native descriptor name to the package identity, then let
+    # ZoiB's own registry parser verify the package's saved ID.
+    packages = {}
+    for path in sorted((src / "firmware/packages/module").glob("*/README.md")):
+        name, _, _ = readme(path)
+        if name in packages:
+            raise ValueError(f"Duplicate ZoiB module name: {name}.")
+        packages[name] = module_target(path.parent.name).filename
+
+    host = Host(library)
+    layouts = {}
+    for module in host.modules():
+        fid = module.fid
+        package = packages.get(module.name)
+        if package is None or fid not in fids.OWNERS:
+            raise ValueError(f"Unregistered native module: {module.name} (FID {fid}).")
+        fids.check(package, fid)
+        if fid in layouts:
+            raise ValueError(f"Duplicate native ZoiB descriptor for FID {fid}.")
+
+        jacks = []
+        for index, jack in enumerate(module.jacks):
+            kind = f"{jack.kind}_{jack.direction}"
+            record = dict(name=jack.name, type=kind)
+            if jack.mask:
+                record.update(when=jack.when, mask=jack.mask)
+            if kind == "cv_in":
+                record["default"] = host.default_knob(module, index)
+            jacks.append(record)
+        layouts[fid] = dict(
+            name=module.name, options=[(option.name, option.values) for option in module.options],
+            defaults=[option.default for option in module.options], jacks=jacks
+        )
+    if not layouts:
+        raise ValueError("No native ZoiB layouts were found.")
+    return json.dumps(layouts, indent=2, sort_keys=True) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zoib-source", type=Path, required=True, help="Clean ZoiB checkout at scripts/zoib-revision.txt")
+    parser.add_argument("--native-library", type=Path, required=True, help="ZoiB native host library built from that checkout")
+    parser.add_argument("--check", action="store_true", help="Fail if a checked-in browser catalog differs")
+    args = parser.parse_args()
+    catalogs = {
+        DATA / "modules.json": stock_catalog(),
+        DATA / "zoib-layouts.json": zoib_catalog(args.zoib_source.resolve(), args.native_library.resolve()),
+    }
+    for path, contents in catalogs.items():
+        if args.check:
+            if not path.is_file() or path.read_bytes() != contents.encode("utf-8"):
+                parser.exit(1, f"{path.relative_to(ROOT)} is stale. Regenerate the browser catalogs before deploying.\n")
+        else:
+            path.write_text(contents, encoding="utf-8")
 
 
 if __name__ == "__main__":
