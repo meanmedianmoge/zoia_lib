@@ -15,7 +15,7 @@ PROJECT = "https://github.com/meanmedianmoge/ZoiB"
 VERSION = "2.6.2"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "3993508c2f1b8d814e59d9e5e16a9e17d33ad6116b4dc7f6e43d0cc31d082858"
+RELEASE_SHA256 = "c9966c7bd20bb967a724f1e8070a1efe6b4d7d32a2522e5feb52b94a1b11d142"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,

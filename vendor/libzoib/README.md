@@ -1,18 +1,16 @@
 # ZoiB host SDK
 
-`sdk/` is based on the [ZoiB 2.6.2 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.6.2)
-with a local ABI 5 extension in `include/zoib.h` and `host/libzoib/monitor.c`.
-These two files track the sibling ZoiB checkout for
-`zoib_pkg_info_with_interfaces`. Keep the extension when refreshing the SDK
-until a published SDK includes it. Rebuild with `python tools/build_libzoib.py`.
+`sdk/` matches the [ZoiB 2.6.2 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.6.2)
+byte for byte. The refreshed ABI 5 SDK includes `zoib_pkg_info_with_interfaces`
+for dependency checks. Rebuild with `python tools/build_libzoib.py`.
 Older libraries can still edit patches, but installation requires inspection.
 
-The [release commit](https://github.com/meanmedianmoge/ZoiB/commit/129c4a4a34e1173eec4ffd13de6344d9e64d72b7)
+The [release commit](https://github.com/meanmedianmoge/ZoiB/commit/d64328ec9ac643fe5069c8879892b5f48b90f1f3)
 includes all 46 SDK files. ZPK v4 requires a matching loader and packages. The SDK exposes package counters and live module
 readings through `zoib_metrics()`. Patch operations accept Euroburo fixed panel
 keys 44 through 58 on page 127 for jack focus, parameters and cable endpoints.
 The SHA-256 of `zoib-v2.6.2.zip` is
-`3993508c2f1b8d814e59d9e5e16a9e17d33ad6116b4dc7f6e43d0cc31d082858`.
+`c9966c7bd20bb967a724f1e8070a1efe6b4d7d32a2522e5feb52b94a1b11d142`.
 The MIT notice in `LICENSE` comes from the same repository and ships with the library.
 
 The release includes the Euroburo fix from [ZoiB commit 57b281a](https://github.com/meanmedianmoge/ZoiB/commit/57b281a86845a058f7de982e326b88250df53f0e).
