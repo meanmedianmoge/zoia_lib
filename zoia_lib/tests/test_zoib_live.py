@@ -48,6 +48,38 @@ class TestIncrementalEdits(unittest.TestCase):
                          [((0, 0), live.INSERT), ((0, 2), live.INSERT), ((0, 0), live.DELETE)])
         self.assertIs(edit.call_args.args[2], added)
 
+    def test_partial_preset_cleanup_stops_on_revision_conflict(self):
+        modules = [live.PresetModule((0, key), 45, [], 0, []) for key in (0, 2, 4)]
+        nodes = self.patch.nodes.copy()
+        writes = []
+
+        def insert(handle, ptr):
+            edit = c.cast(ptr, c.POINTER(live.Edit)).contents
+            location = edit.first.address()[:2]
+            writes.append((edit.operation, location, edit.revision))
+            self.state = (14, self.state[1] + 1, 42)
+            if location == (0, 4):
+                # The reply was lost and another edit took over the last confirmed pad.
+                nodes[0, 2] = (99, 56, bytes(8))
+                raise RuntimeError("insert timed out")
+            nodes[location] = (70 + len(writes), edit.code, bytes(8))
+            return 0
+
+        self.sdk.zoib_patch_edit.side_effect = insert
+        with patch.object(live, "_graph", side_effect=lambda *_: (nodes.copy(), {}, {})), \
+             patch.object(live, "_module_edit", wraps=live._module_edit) as edit:
+            with self.assertRaises(RuntimeError) as caught:
+                live.insert_preset(None, Event(), live=self.patch, modules=modules, cables=[])
+        self.assertIn("insert timed out", str(caught.exception))
+        self.assertIn("partially added modules", str(caught.exception))
+        self.assertIn("Read From ZOIA", str(caught.exception))
+        self.assertEqual(edit.call_count, 4)
+        _, _, confirmed, location, cleanup = edit.call_args.args
+        self.assertEqual((confirmed.state, location, cleanup.operation), ((14, 125, 42), (0, 2), live.DELETE))
+        self.assertEqual(writes, [(live.INSERT, (0, 0), 123), (live.INSERT, (0, 2), 124),
+                                  (live.INSERT, (0, 4), 125)])
+        self.sdk.zoib_patch_put.assert_not_called()
+
     def features(self, handle, flags):
         c.cast(flags, c.POINTER(c.c_uint32))[0] = live.CONNECT_STRENGTH
         return 0
@@ -91,6 +123,7 @@ class TestIncrementalEdits(unittest.TestCase):
     def test_backup_connect_gain_and_disconnect(self):
         self.assertEqual(self.patch.backup.read_bytes(), self.image)
         self.edit(None, 7234)
+        self.assertEqual(zoib._patch_session.call_args.kwargs.get("attempts"), 1)
         self.assertEqual(self.patch.wires[self.source, self.target], 7234)
         self.edit(7234, 0)
         _, ptr, value, expected, revision = self.sdk.zoib_patch_set_at.call_args.args
@@ -136,6 +169,17 @@ class TestIncrementalEdits(unittest.TestCase):
             self.assertEqual(removed.live.nodes, self.patch.nodes)
             self.assertFalse(removed.live.wires)
         self.sdk.zoib_patch_put.assert_not_called()
+
+    def test_module_timeout_does_not_replay_or_start_readback(self):
+        self.sdk.zoib_patch_edit.side_effect = None
+        self.sdk.zoib_patch_edit.return_value = zoib.TIMEOUT
+        self.check.side_effect = RuntimeError("timeout")
+        with patch.object(zoib, "_editor_snapshot") as snapshot:
+            with self.assertRaisesRegex(RuntimeError, "timeout"):
+                live.edit_module(None, Event(), live=self.patch, location=(0, 17), code=5, insert=True)
+            snapshot.assert_not_called()
+        self.sdk.zoib_patch_edit.assert_called_once()
+        self.assertEqual(zoib._patch_session.call_args.kwargs.get("attempts"), 1)
 
     def test_busy_capture_defers_without_replaying_edit(self):
         self.sdk.zoib_patch_edit.side_effect = None
@@ -264,6 +308,7 @@ class TestIncrementalEdits(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "timeout"):
             self.edit(13, 45000, knob=True)
         self.assertEqual(self.patch.state, self.state)
+        self.assertEqual(zoib._patch_session.call_args.kwargs.get("attempts"), 1)
         self.sdk.zoib_patch_checked_set.assert_called_once()
         self.sdk.zoib_patch_set_at.assert_not_called()
 

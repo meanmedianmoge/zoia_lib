@@ -7,19 +7,31 @@ from functools import partial
 from zoia_lib.backend import zoib, zoib_live
 from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID
 from zoia_lib.backend.stock_state import default_stock_state
-from zoia_lib.backend.zoib_layouts import change_options
+from zoia_lib.backend.zoib_layouts import change_options, remap_custom_connections
 
 
 COLORS = tuple(PatchBinary._get_color_name(i) for i in range(1, 16))
 
 
-def fields(editor, mid, config):
+def module_start_position(config):
+    position = config.get("position", [0]) if config else [0]
+    if isinstance(position, list) and position:
+        try:
+            return int(min(position))
+        except (TypeError, ValueError):
+            return 0
+    if isinstance(position, int):
+        return int(position)
+    return 0
+
+
+def fields(module_index, mid, config):
     """Yield option labels, menu choices and selected indices in file order."""
     if config.get("mod_idx") == ZOIB_MODULE_ID:
         for slot, (name, values) in enumerate(config.get("zoib_options", ())):
             yield name, values, config["options_binary"][slot]
     else:
-        for name, values in editor.module_index[mid].get("options", {}).items():
+        for name, values in module_index[mid].get("options", {}).items():
             current = config.get("options_binary", {}).get(name)
             if current is None:
                 value = config.get("options", {}).get(name)
@@ -27,12 +39,12 @@ def fields(editor, mid, config):
             yield name, values, current
 
 
-def settings(editor, mid, config):
+def settings(module_index, mid, config):
     result = {"Color": config.get("color", "Blue")}
-    for name, choices, selected in fields(editor, mid, config):
+    for name, choices, selected in fields(module_index, mid, config):
         result[name] = choices[selected] if 0 <= selected < len(choices) else selected
     if "panel_key" not in config:
-        row, col = divmod(editor._module_start_position(config), 8)
+        row, col = divmod(module_start_position(config), 8)
         result["Position"] = f"P{config.get('page', 0) + 1} R{row + 1} C{col + 1}"
     return result
 
@@ -61,10 +73,10 @@ class OptionChange:
                        options=tuple((i, new, old) for i, old, new in self.options),
                        color=COLORS.index(self.before.get("color", "Blue")) + 1 if self.color else 0)
 
-    def apply(self, editor):
-        editor.selected_modules[self.index] = self.mid, deepcopy(self.after)
+    def apply(self, patch):
+        patch.selected_modules[self.index] = self.mid, deepcopy(self.after)
         for row, _, wire in self.wires:
-            editor.connections[row] = wire.copy()
+            patch.connections[row] = wire.copy()
 
     def request(self, live):
         code = (zoib.CUSTOM_TYPE | self.before["function_id"] if self.mid.startswith("zoib:")
@@ -113,20 +125,34 @@ def _stock(editor, mid, index, before, after):
                     raise ValueError("Disconnect the legacy sequencer output first.")
 
 
-def stage_options(editor, index, changes, color=None, live=None):
+def stage_options(editor, index, changes, color=None, live=None, *, reset=False):
     mid, config = editor.selected_modules[index]
     custom = config.get("mod_idx") == ZOIB_MODULE_ID
     if custom and config["function_id"] not in editor.zoib_layouts:
         raise ValueError("A matching ZoiB module layout is required to edit these options.")
     if live and "panel_key" in config:
         raise ValueError("Panel options can only be changed offline.")
+    after = deepcopy(config)
+    specs = list(fields(editor.module_index, mid, config))
+    if reset:
+        if live:
+            raise ValueError("Switch to Async to reset module defaults.")
+        defaults = editor._new_module_config(mid, device_defaults=True)
+        changes = {slot: value for slot, (_, _, value) in enumerate(fields(editor.module_index, mid, defaults))}
+        color = defaults.get("color", "Blue")
+        if custom:
+            # Reset replaces knob values too. Keep instance metadata, stars and placement.
+            for key in ("options_binary", "blocks", "parameters", "parameters_raw", "params", "size"):
+                after[key] = defaults[key]
+        else:
+            after.update(options=defaults["options"], options_binary=defaults["options_binary"],
+                         parameters=defaults["parameters"], params=defaults["params"],
+                         params_auto=defaults["params_auto"])
     color_id = 0
     if color is not None and color != config.get("color", "Blue"):
         if live and not live.features & zoib_live.COLOR:
             raise ValueError("This ZoiB version cannot change module colors live.")
         color_id = COLORS.index(color) + 1
-    after = deepcopy(config)
-    specs = list(fields(editor, mid, config))
     edits = []
     # The sequencer's pages field is last in a patch file and second on the pedal.
     menu = (0, 2, 3, 4, 5, 1) if mid == "4" else range(len(specs))
@@ -147,18 +173,21 @@ def stage_options(editor, index, changes, color=None, live=None):
         if not custom:
             after.setdefault("options", {})[name] = choices[value]
             after.setdefault("options_binary", {})[name] = value
-    if not edits and not color_id:
+    if not edits and not color_id and not reset:
         return None
 
     wires = ()
-    if edits and custom:
+    if custom and (edits or reset):
         layout = editor.zoib_layouts[config["function_id"]]
-        after, updated = change_options(after, layout, changes, index, editor.connections)
+        if reset:
+            after, updated = remap_custom_connections(config, after, layout, index, editor.connections)
+        else:
+            after, updated = change_options(after, layout, changes, index, editor.connections)
         wires = tuple((i, old.copy(), new) for i, (old, new)
                       in enumerate(zip(editor.connections, updated)) if old != new)
         if live and wires:
             raise ValueError("Disconnect cables from the changing jacks before applying this live.")
-    elif edits:
+    elif edits or reset:
         _stock(editor, mid, index, config, after)
     if color_id:
         after["color"] = color
@@ -169,7 +198,9 @@ def stage_options(editor, index, changes, color=None, live=None):
         if max(positions) >= 40 or not editor._is_positions_free(after.get("page", 0), positions, index):
             if live:
                 raise ValueError("The extra jacks need more free pads at this position.")
-            editor._assign_module_position(after, mid, editor._module_start_position(config), index)
+            editor._assign_module_position(after, mid, module_start_position(config), index)
             if after["page"] >= 64 or max(editor._module_absolute_positions(mid, after)) >= 40:
                 raise ValueError("No room for the extra jacks.")
+    if reset and after == config:
+        return None
     return OptionChange(index, mid, deepcopy(config), after, wires, tuple(edits), color_id)

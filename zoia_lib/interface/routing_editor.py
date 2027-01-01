@@ -1,7 +1,7 @@
 """Shared Qt patch editor views and live editing controls."""
 
 from copy import deepcopy
-
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -16,10 +16,15 @@ from PySide6.QtWidgets import (
 
 from zoia_lib.backend import zoib_live
 from zoia_lib.backend.zoib_layouts import matching_layouts
-from zoia_lib.interface.routing_document import ModuleChange, RoutingDocument, gain
+from zoia_lib.interface.routing_document import (
+    Change, ModuleChange, PageChange, ParameterChange, ReorderChange, RoutingDocument, StarChange, gain,
+)
 from zoia_lib.interface.routing_options import COLORS, OptionChange, fields, stage_options
 from zoia_lib.interface.routing_rack import RackTab
 from zoia_lib.interface.routing_simple import SimpleRouting
+
+
+LOCAL_HISTORY = (ModuleChange, OptionChange, PageChange, ParameterChange, ReorderChange, StarChange)
 
 
 def button(text, callback):
@@ -57,6 +62,7 @@ class AddModuleDialog(QDialog):
         super().__init__(panel)
         self.setWindowTitle("Add Module")
         self.resize(420, 460)
+        self.panel = panel
         self.doc = panel.doc
         self.position = position
         self.live = bool(panel.live)
@@ -134,13 +140,13 @@ class AddModuleDialog(QDialog):
                 self.change = self.doc.add_module(mid, self.page.currentData(), self.live,
                                                   position=self.position)
                 if self.live and self.change.preset:
-                    self.doc.request(self.doc.editor.routing_editor.live, self.change)
+                    self.doc.request(self.panel.live, self.change)
                 r, c = divmod(self.change.location[1], 8)
                 placement = "First free position" if self.position is None else "Selected cell"
                 message = f"{placement} · Row {r + 1}, column {c + 1}"
                 if mid.startswith("super:"):
-                    message += f" · {1 + len(self.change.extra)} modules"
-                elif mid in self.doc.editor.module_overrides:
+                    message += f" · {len(self.change.members)} modules"
+                elif mid in self.panel.editor.module_overrides:
                     message += " · Classic override"
             except ValueError as error:
                 self.change = None
@@ -173,7 +179,7 @@ class ModuleOptionsDialog(QDialog):
         self.color.setEnabled(not self.live or bool(self.live.features & zoib_live.COLOR))
         form.addRow("Color", self.color)
         self.choices = []
-        for name, values, current in fields(self.editor, mid, config):
+        for name, values, current in fields(self.editor.module_index, mid, config):
             combo = QComboBox()
             combo.addItems([str(value) for value in values])
             combo.setCurrentIndex(current)
@@ -333,12 +339,14 @@ class RoutingEditor(QWidget):
         super().__init__(editor)
         self.setObjectName("routing_editor")
         self.editor = editor
-        self.doc = RoutingDocument(editor)
+        self.doc = RoutingDocument(
+            editor.selected_modules, editor.connections, editor.module_index,
+            layouts=editor.zoib_layouts, metadata=editor.patch_dict,
+            module_name=editor._module_display_name,
+            point_name=editor._patch_point_label, prepare_modules=editor._prepare_routing_modules,
+        )
         self.classic = editor.builder
         self._classic_snapshot = None
-        self._classic_timer = QTimer(self)
-        self._classic_timer.setSingleShot(True)
-        self._classic_timer.timeout.connect(self._sync_classic)
         self.midi = getattr(editor.window, "live_editor", None)
         self.live = None
         self.pending = None
@@ -392,7 +400,7 @@ class RoutingEditor(QWidget):
         self.tabs.addTab(self.classic, "Classic")
         self.routing = QTabWidget()
         self.routing.setAccessibleName("Routing view")
-        self.simple = SimpleRouting(self.doc)
+        self.simple = SimpleRouting(self)
         self.simple.module_selected.connect(self._open_classic_module)
         self.simple.pair_selected.connect(self._block_selection)
         self.tabs.addTab(self.simple, "Block")
@@ -545,32 +553,112 @@ class RoutingEditor(QWidget):
 
     def classic_parameter(self, index, name, value):
         """Use routing history without reconstructing the slider during its signal."""
-        if self.live or self.tabs.currentWidget() is not self.classic:
+        if (self.live or self.busy or self.tabs.currentWidget() is not self.classic
+                or not 0 <= index < len(self.doc.ids)):
             return False
         self._sync_classic()
-        key = next((k for k in self.doc.inputs if self.doc.points[k].module == index
-                    and self.doc.points[k].name == name and (None, k) in self.doc.values), None)
-        if key is None:
+        try:
+            change = self.doc.change_parameter(index, name, round(value * 65535))
+        except ValueError as error:
+            self.editor.statusBar().showMessage(str(error), 4500)
             return False
-        change = self.doc.change(None, key, round(value * 65535))
         if change:
             self.doc.commit(change)
             self._classic_snapshot = deepcopy(self._classic_data())
-            self.source, self.target = None, key
+            if isinstance(change, Change):
+                self.source, self.target = None, change.target
             self._selection()
             self._mode()
         return True
 
+    def classic_star(self, index, name, **edit):
+        if self.tabs.currentWidget() is not self.classic or not 0 <= index < len(self.doc.ids):
+            return
+        if self.live or self.busy:
+            self.editor.sync_star_controls(index, name)
+            return
+        self._sync_classic()
+        try:
+            change = self.doc.change_star(index, name, **edit)
+        except ValueError as error:
+            self.editor.statusBar().showMessage(str(error), 4500)
+            self.editor.sync_star_controls(index, name)
+            return
+        if change:
+            self._submit(change, "edit")
+
     def classic_changed(self):
-        if self.tabs.currentIndex() == 0 and not self.live and not self._drawing:
-            self._classic_timer.start(0)
+        """Accept an explicit external builder update after its writes finish."""
+        if self.tabs.currentWidget() is self.classic and not self._drawing:
+            self._sync_classic()
+
+    def classic_gain(self, row, raw):
+        if self.live or self.busy or not 0 <= row < len(self.editor.connections):
+            return
+        self._sync_classic()
+        if change := self.doc.change_gain(row, raw):
+            self._submit(change, "edit")
+
+    def classic_insert_modules(self, index, modules, wires=()):
+        if self.busy or self.live:
+            return
+        self._sync_classic()
+        self._submit(self.doc.insert_modules(index, modules, wires), "edit")
+
+    def classic_reorder(self, order):
+        if self.busy or self.live:
+            return
+        self._sync_classic()
+        if change := self.doc.reorder_modules(order):
+            # Qt has moved the list items, but the document still has the old rows.
+            modules = self.editor.selected_list
+            rows = [modules.row(item) for item in modules.selectedItems()]
+            if len(rows) > 1:
+                rows.sort(key=lambda row: row != modules.currentRow())
+                change = replace(change, selected_ids=tuple(self.doc.ids[change.order[row]] for row in rows))
+            self._submit(change, "edit")
+
+    def classic_remove_modules(self, rows):
+        if self.busy or self.live:
+            return
+        self._sync_classic()
+        self._submit(self.doc.remove_modules(rows), "edit")
+
+    def classic_add_wire(self, source, target, raw):
+        if self.busy or self.live:
+            return
+        self._sync_classic()
+        if (source, target) not in self.doc.values:
+            # Classic has already validated these jacks against the file layout.
+            self._edit(source, target, raw, classic_add=True)
+
+    def classic_remove_wire(self, row):
+        if self.busy or self.live or not 0 <= row < len(self.editor.connections):
+            return
+        self._sync_classic()
+        self._submit(self.doc.remove_wire(row), "edit")
+
+    def classic_options(self, index, changes, *, color=None, reset=False):
+        if (self.busy or self.live or self.tabs.currentWidget() is not self.classic
+                or not 0 <= index < len(self.editor.selected_modules)):
+            return False
+        try:
+            change = stage_options(self.editor, index, changes, color=color, reset=reset)
+        except ValueError as error:
+            if self.editor.selected_modules[index][0].startswith("zoib:"):
+                QMessageBox.warning(self.editor, "Cannot Change Option", str(error))
+            else:
+                self.editor.statusBar().showMessage(str(error), 5000)
+            return False
+        if change:
+            self._sync_classic()
+            self._submit(change, "edit")
+        return True
 
     def _classic_data(self):
-        return (self.editor.selected_modules, self.editor.connections,
-                self.editor._pending_pages, self.editor._pending_page_names)
+        return self.editor.selected_modules, self.editor.connections
 
     def _sync_classic(self):
-        self._classic_timer.stop()
         if self._classic_snapshot is None or self.live or self._classic_snapshot == self._classic_data():
             return
         self.editor.device_state = None
@@ -588,8 +676,9 @@ class RoutingEditor(QWidget):
     def _draw_classic(self):
         editor = self.editor
         index = self.module.currentIndex()
-        with QSignalBlocker(editor.selected_list):
-            editor.selected_list.setCurrentRow(index)
+        if editor.selected_list.currentRow() != index:
+            with QSignalBlocker(editor.selected_list):
+                editor.selected_list.setCurrentRow(index)
         editor.current_module_index = index
         editor._refresh_current_details()
         self._classic_snapshot = None if self.live else deepcopy(self._classic_data())
@@ -744,15 +833,12 @@ class RoutingEditor(QWidget):
                                 QMessageBox.Cancel) == QMessageBox.Yes and live is self.live:
             self._submit(change, "edit")
 
-    def pages_changed(self, refresh=False):
-        self.editor.device_state = None
-        self.doc.pages = self.editor._build_patch_dict()["pages"]
-        self.current_page = min(self.current_page, max(0, len(self.doc.pages) - 1))
-        if refresh:
-            if self.tabs.currentWidget() is self.pads:
-                self.pads.refresh()
-            self.editor._refresh_page_layout_view()
-        self._mode()
+    def edit_pages(self, operation, *args):
+        if self.live or self.busy:
+            return
+        self._sync_classic()
+        if change := operation(self.doc, *args):
+            self._submit(change, "edit")
 
     def move_module(self, index, page, positions):
         self._sync_classic()
@@ -1019,26 +1105,26 @@ class RoutingEditor(QWidget):
         self.default_gain = round(db * 100) + 10000
         self._selection()
 
-    def _edit(self, source, target, value):
-        change = self.doc.change(source, target, value)
+    def _edit(self, source, target, value, *, classic_add=False):
+        change = self.doc.change(source, target, value, classic_add=classic_add)
         if change:
             self._submit(change, "edit")
 
     def _undo(self):
         self._sync_classic()
-        if self.doc.undo:
-            self._submit(self.doc.undo[-1].inverse(), "undo")
+        if change := self.doc.undo_change():
+            self._submit(change, "undo")
 
     def _redo(self):
         self._sync_classic()
-        if self.doc.redo:
-            self._submit(self.doc.redo[-1], "redo")
+        if change := self.doc.redo_change():
+            self._submit(change, "redo")
 
     def _submit(self, change, action):
         if self.busy:
             return
         if self.live:
-            if action != "edit" and isinstance(change, (ModuleChange, OptionChange)):
+            if action != "edit" and isinstance(change, LOCAL_HISTORY):
                 self.editor.statusBar().showMessage("Switch to Async to undo or redo local module changes.")
                 return
             try:
@@ -1055,7 +1141,37 @@ class RoutingEditor(QWidget):
     def _commit(self, change, action):
         previous = self.doc.points
         self.doc.commit(change, action)
-        if isinstance(change, OptionChange):
+        if isinstance(change, PageChange):
+            self.current_page = min(self.current_page, len(self.doc.pages) - 1)
+            if self.tabs.currentWidget() is self.pads:
+                self.pads.sync_pages()
+            elif self.tabs.currentWidget() is self.rack:
+                self.rack.refresh()
+            window = self.editor.page_layout_window
+            if window and window.isVisible():
+                window.centralWidget().sync_pages()
+            self._mode()
+            return
+        if isinstance(change, StarChange):
+            if self.tabs.currentWidget() is self.classic:
+                self.editor.sync_star_controls(change.index, change.name)
+                self._classic_snapshot = deepcopy(self._classic_data())
+            self._mode()
+            return
+        if isinstance(change, ReorderChange):
+            # The initial rowsMoved signal comes from the already reordered list.
+            if action == "edit":
+                row = self.editor.selected_list.currentRow()
+                self._modules_changed(row if row >= 0 else None, list_moved=True)
+            elif change.selected_ids:
+                rows = {identity: row for row, identity in enumerate(self.doc.ids)}
+                focus, *others = (rows[identity] for identity in change.selected_ids)
+                self._modules_changed(focus, also_select=others)
+            else:
+                row = self.module.currentIndex()
+                self._modules_changed(change.order.index(row) if row >= 0 else None)
+            return
+        if isinstance(change, (OptionChange, ParameterChange)):
             self._modules_changed(change.index, previous)
             return
         if isinstance(change, ModuleChange):
@@ -1063,24 +1179,31 @@ class RoutingEditor(QWidget):
             return
         if self.live:
             self.doc.mark_synced()
+        if self.doc.points is not previous:
+            self._modules_changed(self.module.currentData(), previous)
+            return
         if change.source or not self.doc.compatible(self.source, change.target):
             self.source = change.source
         self.target = change.target
-        self._follow(change.target)
+        if self.live or self.tabs.currentWidget() is not self.classic or change.source is None:
+            self._follow(change.target)
         self._refresh()
 
-    def _modules_changed(self, focus=None, previous=None):
+    def _modules_changed(self, focus=None, previous=None, *, list_moved=False, also_select=()):
         editor = self.editor
         pair = self.source, self.target
         self.source = self.target = None
         editor.clear_module_details()
-        with QSignalBlocker(editor.selected_list):
-            editor.selected_list.clear()
-            for mid, config in editor.selected_modules:
-                editor.selected_list.addItem(editor._build_selected_list_item(mid, config))
-            if focus is not None:
-                editor.selected_list.setCurrentRow(focus)
-                editor.current_module_index = focus
+        if not list_moved:
+            with QSignalBlocker(editor.selected_list):
+                editor.selected_list.clear()
+                for mid, config in editor.selected_modules:
+                    editor.selected_list.addItem(editor._build_selected_list_item(mid, config))
+                if focus is not None:
+                    editor.selected_list.setCurrentRow(focus)
+                for row in also_select:
+                    editor.selected_list.item(row).setSelected(True)
+        editor.current_module_index = focus
         self.rack.view.reset_modules()
         page = editor.selected_modules[focus][1].get("page", 0) if focus is not None else self.current_page
         self._populate_selectors(page)
@@ -1115,9 +1238,10 @@ class RoutingEditor(QWidget):
         editor.patch_dict = document
         editor.zoib_catalog = document.get("zoib_catalog", {})
         editor.zoib_layouts = matching_layouts(editor.zoib_catalog, document["modules"])
-        editor._pending_pages = None
-        editor._pending_page_names.clear()
-        editor.connections = list(document["connections"])
+        editor.connections[:] = document["connections"]
+        self.doc.layouts = editor.zoib_layouts
+        self.doc.metadata = document
+        self.doc.load_pages()
         editor.selected_modules.clear()
         with QSignalBlocker(editor.selected_list):
             editor.selected_list.clear()
@@ -1133,7 +1257,7 @@ class RoutingEditor(QWidget):
 
     def _mode(self):
         for control, history in ((self.undo, self.doc.undo), (self.redo, self.doc.redo)):
-            local = bool(self.live and history and isinstance(history[-1], (ModuleChange, OptionChange)))
+            local = bool(self.live and history and isinstance(history[-1], LOCAL_HISTORY))
             control.setEnabled(bool(history) and not local)
             control.setToolTip("Switch to Async to revisit local module edits." if local else "")
         editor = self.editor
@@ -1187,7 +1311,7 @@ class RoutingEditor(QWidget):
             self._modules_changed()
 
     def review_send(self):
-        if self.live or self.busy:
+        if self.live or self.busy or self.awaiting_grid:
             return False
         if not self.midi or not self.midi.has_patch_connection:
             QMessageBox.information(self, "Send to ZOIA", "Connect both MIDI ports in the Live Editor tab first.")

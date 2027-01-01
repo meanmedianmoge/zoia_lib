@@ -228,7 +228,7 @@ def insert_preset(connection, cancelled, *, live, modules, cables):
 def _module_edit(connection, cancelled, live, location, edit, *, defer=False):
     labels = {INSERT: "Adding module", DELETE: "Removing module",
               MOVE: "Moving module", CONFIGURE: "Changing module options"}
-    with zoib._patch_session(connection, cancelled) as session:
+    with zoib._patch_session(connection, cancelled, attempts=1) as session:
         sdk, patch, check = session
         _bind(sdk)
         _require_state(session, live.state)
@@ -338,7 +338,7 @@ def apply(connection, cancelled, *, live, target: Address, source: Address | Non
             raise ValueError("Connection gain is outside the ZoiB range.")
     setting = old is not None and new is not None
     compact = setting and bool(live.features & CHECKED_SET)
-    with zoib._patch_session(connection, cancelled, ping=not compact) as session:
+    with zoib._patch_session(connection, cancelled, attempts=1, ping=not compact) as session:
         sdk, patch, check = session
         _bind(sdk)
         slot, revision, _ = live.state

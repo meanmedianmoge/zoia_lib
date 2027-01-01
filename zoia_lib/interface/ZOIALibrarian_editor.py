@@ -34,13 +34,18 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QDialogButtonBox,
 )
-from PySide6.QtCore import Qt, QMimeData
+from PySide6.QtCore import Qt, QMimeData, QSignalBlocker, Signal
 from PySide6.QtGui import QDrag
 from zoia_lib.interface.drag_scroll import DragScroll
+from zoia_lib.interface.routing_document import (
+    RoutingDocument, custom_param_names, gain, module_blocks, starred_params, wire_gain,
+)
+from zoia_lib.interface.routing_options import COLORS, fields, module_start_position
 from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID
+from zoia_lib.backend.patch_connections import paste_connections, remap_connections
 from zoia_lib.backend.patch_encode import PatchEncoder
 from zoia_lib.backend.zoib_layouts import (
-    change_option, matching_layouts, new_custom_module, remap_custom_connections, resolve_offline_jacks,
+    matching_layouts, new_custom_module, resolve_offline_jacks,
 )
 from zoia_lib.backend.stock_state import default_stock_state
 from zoia_lib.backend.utilities import meipass
@@ -54,6 +59,34 @@ class EditorButton(QPushButton):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setObjectName("editor_btn")
+
+class ClassicModuleList(QListWidget):
+    reordered = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self._drop_order = None
+        self.model().rowsMoved.connect(self._rows_moved)
+
+    def _rows_moved(self, _parent, start, end, _destination, row):
+        order = self._drop_order if self._drop_order is not None else list(range(self.count()))
+        segment = order[start:end + 1]
+        del order[start:end + 1]
+        if row > start:
+            row -= len(segment)
+        order[row:row] = segment
+        if self._drop_order is None:
+            self.reordered.emit(order)
+
+    def dropEvent(self, event):
+        # Qt may move several ranges for one extended-selection drop.
+        self._drop_order = list(range(self.count()))
+        try:
+            super().dropEvent(event)
+        finally:
+            order, self._drop_order = self._drop_order, None
+        self.reordered.emit(order)
+
 
 class PageLayoutCell(QLabel):
     def __init__(self, page_index, position, on_drop, drag_scroll, parent=None):
@@ -166,8 +199,8 @@ class PageLayoutView(QWidget):
         self.remove_page = EditorButton("-")
         self.add_page.setFixedWidth(28)
         self.remove_page.setFixedWidth(28)
-        self.add_page.clicked.connect(editor._add_page_layout_page)
-        self.remove_page.clicked.connect(editor._remove_page_layout_page)
+        self.add_page.clicked.connect(lambda: editor.routing_editor.edit_pages(RoutingDocument.add_page))
+        self.remove_page.clicked.connect(lambda: editor.routing_editor.edit_pages(RoutingDocument.remove_page))
         controls_layout.addWidget(self.add_page)
         controls_layout.addWidget(self.remove_page)
         self.notice = QLabel("Switch to Async to remove or rename pages.")
@@ -219,10 +252,22 @@ class PageLayoutView(QWidget):
             self.panel_buttons[point.key] = button
             self.panel_layout.addWidget(button)
 
+    def sync_pages(self):
+        # Keep the active line edit alive while editingFinished is being dispatched.
+        names = self.editor.routing_editor.doc.pages
+        if len(names) != len(self.name_edits):
+            self.refresh()
+            return
+        for index, edit in enumerate(self.name_edits):
+            edit.setText(names[index] or f"Page {index + 1}")
+
     def refresh(self):
         if self.on_click:
             self._refresh_panel()
-        patch = self.editor._build_patch_dict()
+        modules = self.editor.selected_modules
+        page_names = self.editor.routing_editor.doc.pages
+        self.name_edits = []
+        page_count = len(page_names)
         live = bool(self.editor.routing_editor.live)
         scroll = self.scroll
         x, y = scroll.horizontalScrollBar().value(), scroll.verticalScrollBar().value()
@@ -233,21 +278,15 @@ class PageLayoutView(QWidget):
         container.setObjectName("page_layout_grid")
         pages_layout = QVBoxLayout(container)
         self.container = container
-        self.placeholder.setVisible(not patch["modules"])
-        page_count = max(1, patch.get("pages_count", 1))
-        page_names = patch.get("pages", ["Page 1"])
-        while len(page_names) < page_count:
-            page_names.append(f"Page {len(page_names) + 1}")
+        self.placeholder.setVisible(not modules)
 
         # Build a map of modules per page.
         modules_by_page = {idx: [] for idx in range(page_count)}
-        for module in patch["modules"]:
-            if "panel_key" in module:
+        for index, (mod_id, config) in enumerate(modules):
+            if "panel_key" in config:
                 continue
-            page = int(module.get("page", 0))
-            if page not in modules_by_page:
-                modules_by_page[page] = []
-            modules_by_page[page].append(module)
+            page = int(config.get("page", 0))
+            modules_by_page.setdefault(page, []).append((index, mod_id, config))
 
         self.add_page.setEnabled(not live and page_count < 64)
         self.remove_page.setEnabled(not live and page_count > 1 and not modules_by_page[page_count - 1])
@@ -274,8 +313,11 @@ class PageLayoutView(QWidget):
                 page_name_edit.setObjectName(f"page_name_{page_index}")
                 page_name_edit.setReadOnly(live)
                 page_name_edit.editingFinished.connect(
-                    lambda idx=page_index, edit=page_name_edit: self.editor._update_page_name(idx, edit.text())
+                    lambda idx=page_index, edit=page_name_edit: self.editor.routing_editor.edit_pages(
+                        RoutingDocument.rename_page, idx, edit.text()
+                    )
                 )
+                self.name_edits.append(page_name_edit)
                 header_layout.addWidget(page_name_edit)
             if self is self.editor.routing_editor.pads:
                 control = self.editor.routing_editor.page_button(page_index)
@@ -309,21 +351,20 @@ class PageLayoutView(QWidget):
                 grid.addWidget(cell, row, col)
                 cells[pos] = cell
 
-            for module in modules_by_page.get(page_index, []):
-                module_positions = self.editor._module_absolute_positions(
-                    module.get("mod_idx", 0),
-                    module,
-                )
-                color = module.get("color", "Blue")
+            for index, mod_id, config in modules_by_page.get(page_index, []):
+                if not self.editor._has_module_position(config):
+                    continue
+                module_positions = self.editor._module_absolute_positions(mod_id, config)
+                color = config.get("color", "Blue")
                 text_color = "#ffffff" if color == "Blue" else "#000000"
-                label = module.get("name") or module.get("type") or "Module"
+                label = config.get("name") or config.get("type") or self.editor._module_type_label(mod_id, config)
                 for offset, pos in enumerate(module_positions):
                     if pos > max_pos:
                         continue
                     cell = cells.get(pos)
                     if not cell:
                         continue
-                    cell.module_number = module.get("number")
+                    cell.module_number = index
                     cell.setStyleSheet(
                         "border: 1px solid #333333; background: {}; color: {};".format(
                             self.editor._get_color_hex(color),
@@ -377,8 +418,6 @@ class PatchBuilderEditor(QMainWindow):
         self.selected_modules = []  # List of (module_id, config_dict)
         self.connections = []
         self.module_overrides = {}
-        self._pending_page_names = {}
-        self._pending_pages = None
 
         # Create main container to hold everything
         main_container = QWidget()
@@ -446,7 +485,7 @@ class PatchBuilderEditor(QMainWindow):
         # Selected modules
         selected_layout = QVBoxLayout()
         selected_label = QLabel("Patch Modules:")
-        self.selected_list = QListWidget()
+        self.selected_list = ClassicModuleList()
         self.selected_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.selected_list.setDragDropMode(QAbstractItemView.InternalMove)
         self.selected_list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -505,8 +544,6 @@ class PatchBuilderEditor(QMainWindow):
         self.module_list.customContextMenuRequested.connect(self._open_module_tree_context_menu)
         self.module_search.textChanged.connect(self._filter_module_tree)
         self.selected_list.itemSelectionChanged.connect(self.on_module_selected)
-        self.selected_list.model().rowsAboutToBeMoved.connect(self._on_modules_about_to_move)
-        self.selected_list.model().rowsMoved.connect(self._on_modules_moved)
         self.selected_list.customContextMenuRequested.connect(self._open_module_context_menu)
         self.export_btn.clicked.connect(self.export_patch)
         
@@ -537,6 +574,7 @@ class PatchBuilderEditor(QMainWindow):
         self.device_state = (self.patch_dict or {}).get("zoib_state") if from_device else None
         from zoia_lib.interface.routing_editor import RoutingEditor
         self.routing_editor = RoutingEditor(self)
+        self.selected_list.reordered.connect(self.routing_editor.classic_reorder)
         container_layout.addWidget(self.routing_editor, 1)
 
     def editor_transfer_finished(self, worker):
@@ -569,6 +607,72 @@ class PatchBuilderEditor(QMainWindow):
         self.details_layout.addWidget(details)
         self.details_layout.addStretch()
 
+    def _prepare_routing_modules(self, mod_id, page, live=False, *, position=None, copied_config=None):
+        if not 0 <= page < 64:
+            raise ValueError("Choose a page between 1 and 64.")
+        group = mod_id.startswith("super:")
+        if group:
+            entry = self.supermodules[int(mod_id.split(":")[1])]
+            entries = entry.get("modules", [])
+            if not entries:
+                raise ValueError("This supermodule has no modules.")
+        elif copied_config is not None:
+            entries = [{"mod_id": mod_id, "config": copied_config}]
+        else:
+            entries = [{"mod_id": mod_id, "config": self._new_module_config(mod_id)}]
+
+        occupied = self._occupied_positions_exact(page)
+        cursor = 0 if position is None else position
+        modules = []
+        stock = (self.patch_dict or {}).get("zoib_stock_types") if live else None
+        for item in entries:
+            mid = str(item.get("mod_id"))
+            config = copy.deepcopy(item.get("config", {}))
+            if mid not in self.module_index or "panel_key" in config:
+                raise ValueError("This selection contains an unavailable module.")
+            if mid.startswith("zoib:"):
+                if int(mid.split(":")[1]) not in self.zoib_layouts:
+                    raise ValueError("The saved custom module layout is unavailable.")
+            elif stock is not None and int(mid) not in stock:
+                raise ValueError("This module is unavailable on the connected device.")
+            elif copied_config is None and (group or mid in self.module_overrides):
+                # Match Classic's option-dependent block and parameter counts before placement.
+                self._update_stock_config(mid, config)
+            if copied_config is not None:
+                # A duplicate has a new identity and no external cables or MIDI assignments.
+                config.pop("number", None)
+                config.pop("starred_params", None)
+                config.pop("starred_cc", None)
+                config.pop("_star_records", None)
+                config.update(connections=[], starred=[])
+                if live:
+                    config.update(name="", saved_data=[], size_of_saveable_data=0)
+            config.pop("position", None)
+            size = self._module_span_length(config, mid)
+            if position is not None and not modules:
+                if not 0 <= position <= 40 - size or not occupied.isdisjoint(range(position, position + size)):
+                    raise ValueError("This module won't fit at the selected cell.")
+                start = position
+            else:
+                start = next((k for k in range(cursor, 41 - size)
+                              if occupied.isdisjoint(range(k, k + size))), None)
+            if start is None:
+                if position is not None:
+                    raise ValueError("The supermodule won't fit from the selected cell.")
+                raise ValueError("No room on this page. Choose a different page.")
+            occupied.update(range(start, start + size))
+            if position is not None:
+                cursor = start + size
+            config.update(page=page, position=[start])
+            modules.append((mid, config))
+
+        wires = []
+        if group:
+            index = len(self.selected_modules)
+            wires = paste_connections(entry.get("connections", []), index, len(modules))
+        preset = copied_config is not None or group or mod_id in self.module_overrides
+        return modules, wires, preset
+
     def _new_module_config(self, mod_id, *, device_defaults=False):
         if not mod_id.startswith("zoib:"):
             return (self._default_module_config_base(mod_id) if device_defaults
@@ -599,13 +703,17 @@ class PatchBuilderEditor(QMainWindow):
             self._add_supermodule_from_tree(item)
             return
         config = self._new_module_config(mod_id)
-        insert_row = len(self.selected_modules)
-        self._assign_module_position(config, mod_id=mod_id)
-        self.selected_modules.append((mod_id, config))
-        self.selected_list.addItem(self._build_selected_list_item(mod_id, config))
-        self.selected_list.setCurrentRow(insert_row)
-        self._recalc_module_blocks_and_params(insert_row)
-        self._refresh_routing_view()
+        self._prepare_classic_module(mod_id, config, self.selected_modules)
+        self.routing_editor.classic_insert_modules(len(self.selected_modules), [(mod_id, config)])
+
+    def _prepare_classic_module(self, mod_id, config, modules, preferred_start=0):
+        if config.get("mod_idx") != ZOIB_MODULE_ID:
+            try:
+                self._update_stock_config(mod_id, config)
+            except (KeyError, IndexError, TypeError, ValueError):
+                # Keep the saved layout for stock variants we cannot recalculate.
+                pass
+        self._assign_module_position(config, mod_id, preferred_start, modules=modules)
 
     def _filter_module_tree(self, text):
         query = (text or "").strip().lower()
@@ -639,60 +747,6 @@ class PatchBuilderEditor(QMainWindow):
                 category.setExpanded(True)
             else:
                 category.setExpanded(False)
-
-    def _on_modules_about_to_move(self, _parent, _start, _end, _destination, _row):
-        self._pre_reorder_indices = list(range(len(self.selected_modules)))
-        self._pre_reorder_modules = list(self.selected_modules)
-
-    def _on_modules_moved(self, _parent, start, end, _destination, row):
-        if not getattr(self, "_pre_reorder_indices", None):
-            return
-        indices = self._pre_reorder_indices
-        segment = indices[start:end + 1]
-        del indices[start:end + 1]
-        insert_at = row
-        if insert_at > start:
-            insert_at -= len(segment)
-        for offset, value in enumerate(segment):
-            indices.insert(insert_at + offset, value)
-
-        if len(indices) != len(self.selected_modules):
-            return
-
-        mapping = {old: new for new, old in enumerate(indices)}
-        new_order = [self._pre_reorder_modules[old] for old in indices]
-        self.selected_modules = new_order
-
-        if self.connections:
-            updated = []
-            for conn in self.connections:
-                try:
-                    source_mod, source_block = conn["source"].split(".")
-                    dest_mod, dest_block = conn["destination"].split(".")
-                    source_mod = mapping.get(int(source_mod), int(source_mod))
-                    dest_mod = mapping.get(int(dest_mod), int(dest_mod))
-                except (ValueError, AttributeError):
-                    updated.append(conn)
-                    continue
-                conn["source"] = f"{source_mod}.{source_block}"
-                conn["destination"] = f"{dest_mod}.{dest_block}"
-                try:
-                    conn["source_raw"] = int(source_mod)
-                    conn["dest_raw"] = int(dest_mod)
-                    conn["source_block_raw"] = int(source_block)
-                    conn["dest_block_raw"] = int(dest_block)
-                except ValueError:
-                    conn.pop("source_raw", None)
-                    conn.pop("source_block_raw", None)
-                    conn.pop("dest_raw", None)
-                    conn.pop("dest_block_raw", None)
-                updated.append(conn)
-            self.connections = updated
-
-        self._refresh_current_details()
-        self._refresh_routing_view()
-        self._pre_reorder_indices = None
-        self._pre_reorder_modules = None
 
     def _open_module_context_menu(self, pos):
         item = self.selected_list.itemAt(pos)
@@ -777,14 +831,8 @@ class PatchBuilderEditor(QMainWindow):
         mod_id, config = self.selected_modules[index]
         new_config = copy.deepcopy(config)
         new_config.pop("position", None)
-        self._assign_module_position(new_config, mod_id=mod_id)
-        insert_row = index + 1
-        self.selected_modules.insert(insert_row, (mod_id, new_config))
-        self.selected_list.insertItem(insert_row, self._build_selected_list_item(mod_id, new_config))
-        self._shift_connections(insert_row, 1)
-        self.selected_list.setCurrentRow(insert_row)
-        self._recalc_module_blocks_and_params(insert_row)
-        self._refresh_routing_view()
+        self._prepare_classic_module(mod_id, new_config, self.selected_modules)
+        self.routing_editor.classic_insert_modules(index + 1, [(mod_id, new_config)])
 
     def remove_selected_module(self):
         """Remove the currently selected module from the patch."""
@@ -798,15 +846,7 @@ class PatchBuilderEditor(QMainWindow):
         if not selected_items:
             QMessageBox.warning(self, "No Selection", "Please select a module to remove.")
             return
-        rows = sorted({self.selected_list.row(item) for item in selected_items}, reverse=True)
-        for row in rows:
-            if row < 0 or row >= len(self.selected_modules):
-                continue
-            self.selected_list.takeItem(row)
-            self.selected_modules.pop(row)
-            self._shift_connections(row, -1)
-        self.clear_module_details()
-        self._refresh_routing_view()
+        self.routing_editor.classic_remove_modules([self.selected_list.row(item) for item in selected_items])
 
     def save_selected_supermodule(self):
         selected_items = self.selected_list.selectedItems()
@@ -836,27 +876,9 @@ class PatchBuilderEditor(QMainWindow):
                 }
             )
 
-        connections = []
-        for conn in self.connections:
-            source_mod, source_block = conn["source"].split(".")
-            dest_mod, dest_block = conn["destination"].split(".")
-            source_mod = int(source_mod)
-            dest_mod = int(dest_mod)
-            if source_mod in index_map and dest_mod in index_map:
-                new_conn = copy.deepcopy(conn)
-                new_conn["source"] = f"{index_map[source_mod]}.{source_block}"
-                new_conn["destination"] = f"{index_map[dest_mod]}.{dest_block}"
-                try:
-                    new_conn["source_raw"] = int(index_map[source_mod])
-                    new_conn["dest_raw"] = int(index_map[dest_mod])
-                    new_conn["source_block_raw"] = int(source_block)
-                    new_conn["dest_block_raw"] = int(dest_block)
-                except ValueError:
-                    new_conn.pop("source_raw", None)
-                    new_conn.pop("source_block_raw", None)
-                    new_conn.pop("dest_raw", None)
-                    new_conn.pop("dest_block_raw", None)
-                connections.append(new_conn)
+        connections = remap_connections(
+            self.connections, lambda module, jack: (index_map[module], jack) if module in index_map else None
+        )
 
         supermodule = {
             "name": name,
@@ -930,11 +952,13 @@ class PatchBuilderEditor(QMainWindow):
             )
             return
 
-        valid_modules = [
-            entry for entry in modules if str(entry.get("mod_id")) in self.module_index
-        ]
-        if not valid_modules:
-            return
+        cables = []
+        if keep_connections:
+            try:
+                cables = paste_connections(supermodule.get("connections", []), insert_row, len(modules))
+            except ValueError as error:
+                QMessageBox.warning(self, "Supermodule Error", str(error))
+                return
 
         preferred_start = 0
         preferred_page = 0
@@ -944,116 +968,18 @@ class PatchBuilderEditor(QMainWindow):
                 preferred_start = ref_cfg["position"][0]
             preferred_page = ref_cfg.get("page", 0)
 
-        self._shift_connections(insert_row, len(valid_modules))
-
-        for offset, entry in enumerate(valid_modules):
+        combined = self.selected_modules.copy()
+        for offset, entry in enumerate(modules):
             mod_id = str(entry.get("mod_id"))
             config = copy.deepcopy(entry.get("config", {}))
             config.pop("position", None)
             config["page"] = preferred_page
-            self._assign_module_position(
-                config,
-                mod_id=mod_id,
-                preferred_start=preferred_start,
-                preferred_page=preferred_page,
-            )
-            self.selected_modules.insert(insert_row + offset, (mod_id, config))
-            self.selected_list.insertItem(
-                insert_row + offset, self._build_selected_list_item(mod_id, config)
-            )
-            self._recalc_module_blocks_and_params(insert_row + offset)
-            if config.get("position"):
-                preferred_start = config["position"][0] + self._module_span_length(config, mod_id)
+            self._prepare_classic_module(mod_id, config, combined, preferred_start)
+            combined.insert(insert_row + offset, (mod_id, config))
+            preferred_start = config["position"][0] + self._module_span_length(config, mod_id)
 
-        self._resolve_inserted_supermodule_cc_conflicts(insert_row, len(valid_modules))
-
-        if keep_connections:
-            for conn in supermodule.get("connections", []):
-                new_conn = copy.deepcopy(conn)
-                source_mod, source_block = new_conn["source"].split(".")
-                dest_mod, dest_block = new_conn["destination"].split(".")
-                try:
-                    source_mod = int(source_mod) + insert_row
-                    dest_mod = int(dest_mod) + insert_row
-                except ValueError:
-                    continue
-                new_conn["source"] = f"{source_mod}.{source_block}"
-                new_conn["destination"] = f"{dest_mod}.{dest_block}"
-                try:
-                    new_conn["source_raw"] = int(source_mod)
-                    new_conn["dest_raw"] = int(dest_mod)
-                    new_conn["source_block_raw"] = int(source_block)
-                    new_conn["dest_block_raw"] = int(dest_block)
-                except ValueError:
-                    new_conn.pop("source_raw", None)
-                    new_conn.pop("source_block_raw", None)
-                    new_conn.pop("dest_raw", None)
-                    new_conn.pop("dest_block_raw", None)
-                self.connections.append(new_conn)
-
-    def _resolve_inserted_supermodule_cc_conflicts(self, start_index, count, modules=None):
-        if modules is None:
-            modules = self.selected_modules
-        if count <= 0 or start_index < 0:
-            return
-        end_index = min(start_index + count, len(modules))
-        if start_index >= end_index:
-            return
-
-        used = set()
-        for idx, (_mod_id, config) in enumerate(modules):
-            if start_index <= idx < end_index:
-                continue
-            cc_map = config.get("starred_cc")
-            if not isinstance(cc_map, dict):
-                continue
-            for value in cc_map.values():
-                try:
-                    cc = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= cc <= 127:
-                    used.add(cc)
-
-        def _next_free():
-            for cc in range(128):
-                if cc not in used:
-                    return cc
-            return None
-
-        for idx in range(start_index, end_index):
-            _mod_id, config = modules[idx]
-            starred_params = config.get("starred_params")
-            if not starred_params:
-                continue
-            if not isinstance(starred_params, (set, list, tuple)):
-                continue
-            starred = sorted(str(name) for name in starred_params)
-            cc_map = config.get("starred_cc")
-            if not isinstance(cc_map, dict):
-                cc_map = dict(cc_map) if cc_map else {}
-
-            reassigned = {}
-            for param_name in starred:
-                desired = cc_map.get(param_name)
-                cc_value = None
-                try:
-                    if desired is not None:
-                        parsed = int(desired)
-                        if 0 <= parsed <= 127:
-                            cc_value = parsed
-                except (TypeError, ValueError):
-                    cc_value = None
-
-                if cc_value is None or cc_value in used:
-                    cc_value = _next_free()
-                if cc_value is None:
-                    continue
-
-                reassigned[param_name] = cc_value
-                used.add(cc_value)
-
-            config["starred_cc"] = reassigned
+        staged = combined[insert_row:insert_row + len(modules)]
+        self.routing_editor.classic_insert_modules(insert_row, staged, cables)
 
     def _add_supermodule_from_tree(self, item):
         super_index = item.data(0, Qt.UserRole)
@@ -1061,11 +987,7 @@ class PatchBuilderEditor(QMainWindow):
             return
         supermodule = self.supermodules[super_index]
 
-        insert_row = len(self.selected_modules)
-        self._insert_supermodule(supermodule, insert_row, True)
-        if insert_row < self.selected_list.count():
-            self.selected_list.setCurrentRow(insert_row)
-        self._refresh_routing_view()
+        self._insert_supermodule(supermodule, len(self.selected_modules), True)
 
     def _supermodule_storage_path(self):
         back_path = getattr(self.patch_save, "back_path", None)
@@ -1305,250 +1227,37 @@ class PatchBuilderEditor(QMainWindow):
 
         self.details_layout.addStretch()
 
+    _custom_param_names = staticmethod(custom_param_names)
+
     def on_parameter_changed(self, value):
-        """Handle parameter value changes."""
         sender = self.sender()
-        param_name = sender.property("param_name")
-        module_index = sender.property("module_index")
-        
-        if module_index >= 0 and module_index < len(self.selected_modules):
-            mod_id, config = self.selected_modules[module_index]
-            
-            # Ensure config has parameters dict
-            if "parameters" not in config:
-                config["parameters"] = {}
-            
-            # Update parameter value (normalize to 0.0-1.0)
-            if isinstance(sender, QSlider):
-                normalized_value = value / 100.0
-            else:  # QDoubleSpinBox
-                normalized_value = value
-            
-            self._set_parameter(config, param_name, normalized_value)
-
-    def _set_parameter(self, config, name, value):
-        if config.get("mod_idx") == ZOIB_MODULE_ID:
-            index = self._custom_param_names(config).index(name)
-            config["parameters_raw"][index] = round(value * 65535)
-            name = f"param_{index}"
-        config.setdefault("parameters", {})[name] = value
-        if self.routing_editor:
-            self.routing_editor.classic_changed()
-
-    @staticmethod
-    def _custom_param_names(config):
-        blocks = config["blocks"]
-        return sorted((name for name, meta in blocks.items() if meta["isParam"]),
-                      key=lambda name: blocks[name]["position"])
-
-    def on_parameter_slider_changed(self, value):
-        """Handle slider changes and update spinbox in real time."""
-        sender = self.sender()
-        param_name = sender.property("param_name")
-        module_index = sender.property("module_index")
-        
-        # Update config
-        if module_index >= 0 and module_index < len(self.selected_modules):
-            mod_id, config = self.selected_modules[module_index]
-            if "parameters" not in config:
-                config["parameters"] = {}
-            normalized_value = value / 100.0
-            if not self.routing_editor.classic_parameter(module_index, param_name, normalized_value):
-                self._set_parameter(config, param_name, normalized_value)
-        
-        # Update spinbox without triggering its signal
-        control_key = f"{module_index}_{param_name}"
-        if control_key in self.param_controls:
-            spinbox = self.param_controls[control_key]["spinbox"]
-            spinbox.blockSignals(True)
-            spinbox.setValue(value / 100.0)
-            spinbox.blockSignals(False)
-            self._update_param_display(control_key)
-
-    def on_parameter_spinbox_changed(self, value):
-        """Handle spinbox changes and update slider in real time."""
-        sender = self.sender()
-        param_name = sender.property("param_name")
-        module_index = sender.property("module_index")
-        
-        # Update config
-        if module_index >= 0 and module_index < len(self.selected_modules):
-            mod_id, config = self.selected_modules[module_index]
-            if "parameters" not in config:
-                config["parameters"] = {}
-            if not self.routing_editor.classic_parameter(module_index, param_name, value):
-                self._set_parameter(config, param_name, value)
-        
-        # Update slider without triggering its signal
-        control_key = f"{module_index}_{param_name}"
-        if control_key in self.param_controls:
-            slider = self.param_controls[control_key]["slider"]
-            slider.blockSignals(True)
-            slider.setValue(int(value * 100))
-            slider.blockSignals(False)
-            self._update_param_display(control_key)
-
-    def on_param_star_toggled(self, checked):
-        sender = self.sender()
-        if sender is None:
+        name = sender.property("param_name")
+        index = sender.property("module_index")
+        key = f"{index}_{name}"
+        controls = self.param_controls.get(key)
+        if not controls or sender not in (controls["slider"], controls["spinbox"]):
             return
-        param_name = sender.property("param_name")
-        module_index = sender.property("module_index")
-        if param_name is None or module_index is None:
+        slider = sender is controls["slider"]
+        normalized = value / 100 if slider else value
+        if not self.routing_editor.classic_parameter(index, name, normalized):
             return
-        if module_index < 0 or module_index >= len(self.selected_modules):
+        other = controls["spinbox" if slider else "slider"]
+        with QSignalBlocker(other):
+            other.setValue(normalized if slider else int(normalized * 100))
+        self._update_param_display(key)
+
+    def sync_star_controls(self, index, name):
+        controls = self.param_controls.get(f"{index}_{name}")
+        if not controls:
             return
-        _mod_id, config = self.selected_modules[module_index]
-        starred = config.get("starred_params")
-        if not isinstance(starred, set):
-            starred = set(starred) if starred else set()
-        if checked:
-            starred.add(param_name)
-        else:
-            starred.discard(param_name)
-        config["starred_params"] = starred
-        cc_map = config.get("starred_cc")
-        if not isinstance(cc_map, dict):
-            cc_map = dict(cc_map) if cc_map else {}
-        if not checked:
-            cc_map.pop(param_name, None)
-        config["starred_cc"] = cc_map
-        control_key = f"{module_index}_{param_name}"
-        controls = self.param_controls.get(control_key, {})
-        cc_spinbox = controls.get("cc_spinbox")
-        if cc_spinbox:
-            cc_spinbox.setEnabled(checked)
-            if checked and cc_spinbox.value() < 0:
-                self._assign_next_available_cc(module_index, param_name)
-            elif not checked:
-                cc_spinbox.blockSignals(True)
-                cc_spinbox.setValue(-1)
-                cc_spinbox.blockSignals(False)
-        if checked:
-            self._assign_next_available_cc(module_index, param_name)
-        self._enforce_unique_cc(module_index, param_name if checked else None)
+        config = self.selected_modules[index][1]
+        checked = name in (config.get("starred_params") or ())
+        star, cc = controls["star_checkbox"], controls["cc_spinbox"]
+        with QSignalBlocker(star), QSignalBlocker(cc):
+            star.setChecked(checked)
+            cc.setEnabled(checked)
+            cc.setValue((config.get("starred_cc") or {}).get(name, -1))
 
-    def on_param_cc_changed(self, value):
-        sender = self.sender()
-        if sender is None:
-            return
-        param_name = sender.property("param_name")
-        module_index = sender.property("module_index")
-        if param_name is None or module_index is None:
-            return
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        _mod_id, config = self.selected_modules[module_index]
-        if int(value) < 0:
-            return
-        cc_map = config.get("starred_cc")
-        if not isinstance(cc_map, dict):
-            cc_map = dict(cc_map) if cc_map else {}
-        cc_map[param_name] = int(value)
-        config["starred_cc"] = cc_map
-        self._enforce_unique_cc(module_index, param_name)
-
-    def _enforce_unique_cc(self, module_index, changed_param=None):
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        _mod_id, config = self.selected_modules[module_index]
-        cc_map = config.get("starred_cc")
-        if not isinstance(cc_map, dict):
-            cc_map = dict(cc_map) if cc_map else {}
-
-        # Gather starred params for this module
-        starred_params = config.get("starred_params")
-        if not isinstance(starred_params, set):
-            starred_params = set(starred_params) if starred_params else set()
-
-        # Build control map for params in this module
-        controls_by_param = {}
-        for key, controls in self.param_controls.items():
-            if controls.get("module_index") == module_index:
-                pname = controls.get("param_name")
-                if pname:
-                    controls_by_param[pname] = controls
-
-        def _next_free(start=0):
-            for v in range(start, 128):
-                if v not in used:
-                    return v
-            return None
-
-        # Build used set across whole patch
-        used = self._all_starred_cc_values(exclude=(module_index, changed_param))
-
-        # Rebuild deterministically: prefer changed_param to keep its value
-        assigned = {}
-        if changed_param and changed_param in starred_params:
-            keep = int(cc_map.get(changed_param, 0))
-            assigned[changed_param] = keep
-            used.add(keep)
-
-        for pname in sorted(starred_params):
-            if pname == changed_param:
-                continue
-            desired = int(cc_map.get(pname, 0))
-            if desired in used:
-                desired = _next_free(0)
-            if desired is None:
-                continue
-            assigned[pname] = desired
-            used.add(desired)
-
-        # Apply assignments to config + UI
-        for pname, value in assigned.items():
-            cc_map[pname] = int(value)
-            controls = controls_by_param.get(pname, {})
-            spinbox = controls.get("cc_spinbox")
-            if spinbox and spinbox.value() != value:
-                spinbox.blockSignals(True)
-                spinbox.setValue(int(value))
-                spinbox.blockSignals(False)
-        config["starred_cc"] = cc_map
-
-    def _all_starred_cc_values(self, exclude=None):
-        used = set()
-        for idx, (_mod_id, config) in enumerate(self.selected_modules):
-            cc_map = config.get("starred_cc")
-            if not isinstance(cc_map, dict):
-                continue
-            for pname, value in cc_map.items():
-                if exclude and exclude == (idx, pname):
-                    continue
-                if value is None:
-                    continue
-                used.add(int(value))
-        return used
-
-    def _assign_next_available_cc(self, module_index, param_name):
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        _mod_id, config = self.selected_modules[module_index]
-        cc_map = config.get("starred_cc")
-        if not isinstance(cc_map, dict):
-            cc_map = dict(cc_map) if cc_map else {}
-        if param_name in cc_map:
-            return
-        used = self._all_starred_cc_values()
-        control_key = f"{module_index}_{param_name}"
-        controls = self.param_controls.get(control_key, {})
-        spinbox = controls.get("cc_spinbox")
-        if spinbox:
-            desired = int(spinbox.value())
-            if desired >= 0 and desired not in used:
-                cc_map[param_name] = desired
-                config["starred_cc"] = cc_map
-                return
-        for v in range(128):
-            if v not in used:
-                cc_map[param_name] = v
-                config["starred_cc"] = cc_map
-                if spinbox:
-                    spinbox.blockSignals(True)
-                    spinbox.setValue(int(v))
-                    spinbox.blockSignals(False)
-                return
     def _update_param_display(self, control_key):
         controls = self.param_controls.get(control_key)
         if not controls:
@@ -1699,6 +1408,8 @@ class PatchBuilderEditor(QMainWindow):
         self._reset_details_container()
 
     def export_patch(self):
+        if self.routing_editor and self.routing_editor.awaiting_grid:
+            return
         patch_dict = self._build_patch_dict()
         new_document = self.from_device or not self.patch_dict
 
@@ -1898,6 +1609,8 @@ class PatchBuilderEditor(QMainWindow):
             return
         
         starred = self.patch_dict.get("starred", [])
+        if not isinstance(starred, list):
+            starred = []
         for module in self.patch_dict["modules"]:
             mod_id = str(module["mod_idx"])
             if module["mod_idx"] == ZOIB_MODULE_ID:
@@ -1923,6 +1636,7 @@ class PatchBuilderEditor(QMainWindow):
                 # Store the full module dict from the patch (includes parameters)
                 self.selected_modules.append((mod_id, module))
                 self.selected_list.addItem(self._build_selected_list_item(mod_id, module))
+        self._normalize_module_positions(self.selected_modules)
 
     def _init_new_patch_defaults(self):
         audio_in_id = "1"
@@ -1940,44 +1654,21 @@ class PatchBuilderEditor(QMainWindow):
             self.selected_list.setCurrentRow(0)
 
     def _build_patch_dict(self):
-        modules = []
-        current_pos = 0
-        for i, (mod_id, config) in enumerate(self.selected_modules):
-            if not config.get("position"):
-                self._assign_module_position(config, mod_id=mod_id)
-            mod_dict = self._module_to_patch_format(mod_id, current_pos, i, config)
-            modules.append(mod_dict)
-            current_pos += self.module_index[mod_id]["min_blocks"]
-        
-        cpu_total = sum(self.module_index[mod_id]["cpu"] for mod_id, _ in self.selected_modules)
-        
-        # If editing, preserve original patch name; otherwise use default
+        configs = self.selected_modules
+        if any("panel_key" not in cfg and (isinstance(cfg.get("position"), int) or not cfg.get("position"))
+               for _, cfg in configs):
+            # Legacy or incomplete configurations may still reach serialization.
+            # Place them in the export snapshot, leaving the working patch alone.
+            configs = [(mid, cfg.copy()) for mid, cfg in configs]
+            self._normalize_module_positions(configs)
+        modules = [self._module_to_patch_format(mid, 0, i, cfg)
+                   for i, (mid, cfg) in enumerate(configs)]
+        cpu_total = sum(self.module_index[mid]["cpu"] for mid, _ in configs)
         patch_name = self.patch_dict.get("name", "UserPatch") if self.patch_dict else "UserPatch"
-        
-        # Preserve connections and other data from original patch if editing
         connections = list(self.connections)
-        pages = ["Page 1"]
-        starred = []
-        if self._pending_pages is not None:
-            pages = list(self._pending_pages)
-        elif self.patch_dict:
-            pages = list(self.patch_dict.get("pages", ["Page 1"]))
-        starred = self._build_starred_params()
-
-        max_page = 0
-        for _, config in self.selected_modules:
-            max_page = max(max_page, int(config.get("page", 0)))
-        while len(pages) < max_page + 1:
-            pages.append("")
-
-        if self._pending_page_names:
-            pages = list(pages)
-            for idx, name in self._pending_page_names.items():
-                if idx < 0:
-                    continue
-                while len(pages) <= idx:
-                    pages.append("")
-                pages[idx] = name
+        doc = self.routing_editor.doc
+        pages = doc.page_names(configs)
+        starred = starred_params(configs, self.module_index)
 
         return {
             "size": 0,  # Encoder will calculate this
@@ -1986,7 +1677,7 @@ class PatchBuilderEditor(QMainWindow):
             "connections": connections,
             "pages": pages,
             "pages_count": len(pages),
-            "page_name_count": (self.patch_dict or {}).get("page_name_count", len(pages)),
+            "page_name_count": len(doc.page_records) if "page_name_count" in (self.patch_dict or {}) else len(pages),
             "starred": starred,
             "meta": {
                 "name": patch_name,
@@ -1999,64 +1690,36 @@ class PatchBuilderEditor(QMainWindow):
             }
         }
 
-    def _build_starred_params(self):
-        starred = []
-        for index, (mod_id, config) in enumerate(self.selected_modules):
-            starred_params = config.get("starred_params")
-            if not starred_params:
-                continue
-            if not isinstance(starred_params, (set, list, tuple)):
-                continue
-            blocks = config.get("blocks") or self.module_index.get(str(mod_id), {}).get("blocks", {})
-            cc_map = config.get("starred_cc") if isinstance(config.get("starred_cc"), dict) else {}
-            for param_name in starred_params:
-                meta = blocks.get(param_name)
-                if not meta or not meta.get("isParam"):
-                    continue
-                position = meta.get("position")
-                if isinstance(position, list):
-                    if not position:
-                        continue
-                    block_idx = position[0]
-                else:
-                    block_idx = position
-                if block_idx is None:
-                    continue
-                midi_cc = cc_map.get(param_name, "None")
-                if midi_cc is None:
-                    midi_cc = "None"
-                starred.append(
-                    {"module": int(index), "block": int(block_idx), "midi_cc": midi_cc}
-                )
-        return starred
-
     def _apply_starred_params(self, mod_id, module, starred):
-        if not isinstance(starred, list) or not starred:
+        if not starred:
             return
         mod_number = module.get("number")
         if mod_number is None:
             return
-        blocks = module.get("blocks") or self.module_index.get(str(mod_id), {}).get("blocks", {})
+        blocks = self._module_blocks(mod_id, module)
         starred_params = set()
         starred_cc = {}
-        for star in starred:
+        records = []
+        for order, star in enumerate(starred):
             if star.get("module") != mod_number:
                 continue
             block_idx = star.get("block")
             if block_idx is None:
                 continue
-            for name, meta in blocks.items():
-                position = meta.get("position")
-                if isinstance(position, list) and block_idx in position:
-                    starred_params.add(name)
-                    if star.get("midi_cc") != "None":
-                        starred_cc[name] = int(star.get("midi_cc"))
-                    break
-                if isinstance(position, int) and block_idx == position:
-                    starred_params.add(name)
-                    if star.get("midi_cc") != "None":
-                        starred_cc[name] = int(star.get("midi_cc"))
-                    break
+            name = self._block_name_for_module(mod_id, module, block_idx)
+            if not blocks.get(name, {}).get("isParam"):
+                name = None
+            cc = star.get("midi_cc")
+            cc = int(cc) if cc not in (None, "None") else "None"
+            records.append((order, name, block_idx, cc))
+            if name is not None:
+                starred_params.add(name)
+                if cc == "None":
+                    starred_cc.pop(name, None)
+                else:
+                    starred_cc[name] = cc
+        if records:
+            module["_star_records"] = records
         if starred_params:
             module["starred_params"] = starred_params
         if starred_cc:
@@ -2068,6 +1731,7 @@ class PatchBuilderEditor(QMainWindow):
             module = dict(config, number=number)
             module.pop("starred_params", None)
             module.pop("starred_cc", None)
+            module.pop("_star_records", None)
             return module
         mod = self.module_index[mod_id]
         module_type = int(mod_id)
@@ -2129,41 +1793,6 @@ class PatchBuilderEditor(QMainWindow):
             "connections": config.get("connections", []) if config else [],
             "starred": config.get("starred", []) if config else []
         }
-
-    def _shift_connections(self, start_index, delta):
-        if not self.connections or delta == 0:
-            return
-
-        updated = []
-        for conn in self.connections:
-            source_mod, source_block = conn["source"].split(".")
-            dest_mod, dest_block = conn["destination"].split(".")
-            source_mod = int(source_mod)
-            dest_mod = int(dest_mod)
-
-            if delta < 0 and (source_mod == start_index or dest_mod == start_index):
-                continue
-
-            if source_mod >= start_index:
-                source_mod += delta
-            if dest_mod >= start_index:
-                dest_mod += delta
-
-            conn["source"] = f"{source_mod}.{source_block}"
-            conn["destination"] = f"{dest_mod}.{dest_block}"
-            try:
-                conn["source_raw"] = int(source_mod)
-                conn["source_block_raw"] = int(source_block)
-                conn["dest_raw"] = int(dest_mod)
-                conn["dest_block_raw"] = int(dest_block)
-            except ValueError:
-                conn.pop("source_raw", None)
-                conn.pop("source_block_raw", None)
-                conn.pop("dest_raw", None)
-                conn.pop("dest_block_raw", None)
-            updated.append(conn)
-
-        self.connections = updated
 
     def _build_connections_section(self, module_index):
         if not self.selected_modules:
@@ -2271,7 +1900,6 @@ class PatchBuilderEditor(QMainWindow):
             for conn_index, conn in module_connections:
                 source_mod, source_block_val = conn["source"].split(".")
                 dest_mod, dest_block_val = conn["destination"].split(".")
-                strength_val = conn.get("strength", 100)
 
                 source_name = self._module_display_name(
                     self.selected_modules[int(source_mod)][0],
@@ -2294,7 +1922,7 @@ class PatchBuilderEditor(QMainWindow):
 
                 label = (
                     f"{source_name}.{source_block_val} ({source_block_name}) → "
-                    f"{dest_name}.{dest_block_val} ({dest_block_name}) ({strength_val}%)"
+                    f"{dest_name}.{dest_block_val} ({dest_block_name}) ({gain(wire_gain(conn))})"
                 )
                 item = QListWidgetItem(label)
                 item.setData(1, conn_index)
@@ -2309,12 +1937,12 @@ class PatchBuilderEditor(QMainWindow):
             adjust_btn = EditorButton("Adjust Connection Strength")
             adjust_btn.setEnabled(False)
             adjust_btn.clicked.connect(
-                lambda: self._adjust_connection_strength(conn_list, module_index)
+                lambda: self._adjust_connection_strength(conn_list)
             )
             remove_btn = EditorButton("Remove Selected Connection")
             remove_btn.setEnabled(False)
             remove_btn.clicked.connect(
-                lambda: self._remove_selected_connection(conn_list, module_index)
+                lambda: self._remove_selected_connection(conn_list)
             )
 
             def toggle_buttons():
@@ -2336,7 +1964,7 @@ class PatchBuilderEditor(QMainWindow):
 
         return connections_group
 
-    def _add_connection(self, source_mod, source_block, dest_mod, dest_block, strength, module_index):
+    def _add_connection(self, source_mod, source_block, dest_mod, dest_block, strength, _module_index):
         if source_mod is None or dest_mod is None:
             return
         if source_block is None or dest_block is None:
@@ -2348,34 +1976,22 @@ class PatchBuilderEditor(QMainWindow):
         ):
             return
 
-        self.connections.append(
-            {
-                "source": f"{int(source_mod)}.{int(source_block or 0)}",
-                "destination": f"{int(dest_mod)}.{int(dest_block or 0)}",
-                "strength": int(strength),
-                "source_raw": int(source_mod),
-                "source_block_raw": int(source_block or 0),
-                "dest_raw": int(dest_mod),
-                "dest_block_raw": int(dest_block or 0),
-                "strength_raw": int(strength) * 100,
-            }
-        )
-        self._refresh_current_details()
-        self._refresh_routing_view()
+        source = f"{int(source_mod)}.{int(source_block)}"
+        destination = f"{int(dest_mod)}.{int(dest_block)}"
+        self.routing_editor.classic_add_wire(source, destination, int(strength) * 100)
 
-    def _remove_selected_connection(self, conn_list, module_index):
+    def _remove_selected_connection(self, conn_list):
         item = conn_list.currentItem()
         if not item:
             return
         conn_index = item.data(1)
         if conn_index is None:
             return
-        if 0 <= conn_index < len(self.connections):
-            self.connections.pop(conn_index)
-        self._refresh_current_details()
-        self._refresh_routing_view()
+        self.routing_editor.classic_remove_wire(conn_index)
 
-    def _adjust_connection_strength(self, conn_list, module_index):
+    def _adjust_connection_strength(self, conn_list):
+        from zoia_lib.interface.routing_editor import Control
+
         item = conn_list.currentItem()
         if not item:
             return
@@ -2386,45 +2002,33 @@ class PatchBuilderEditor(QMainWindow):
             return
 
         conn = self.connections[conn_index]
-        current_strength = int(conn.get("strength", 100))
+        current_gain = staged_gain = wire_gain(conn)
 
         dialog = QDialog(self)
         dialog.setWindowTitle("Adjust Connection Strength")
         layout = QVBoxLayout(dialog)
 
-        slider = QSlider(Qt.Horizontal)
-        slider.setRange(0, 100)
-        slider.setValue(current_strength)
+        def stage(raw):
+            nonlocal staged_gain
+            staged_gain = raw
 
-        spin = QSpinBox()
-        spin.setRange(0, 100)
-        spin.setValue(current_strength)
-
-        slider.valueChanged.connect(spin.setValue)
-        spin.valueChanged.connect(slider.setValue)
-
-        btn_row = QHBoxLayout()
-        ok_btn = EditorButton("Apply")
-        cancel_btn = EditorButton("Cancel")
-        ok_btn.clicked.connect(dialog.accept)
-        cancel_btn.clicked.connect(dialog.reject)
-        btn_row.addStretch()
-        btn_row.addWidget(ok_btn)
-        btn_row.addWidget(cancel_btn)
-
-        layout.addWidget(QLabel("Strength (%):"))
-        layout.addWidget(slider)
-        layout.addWidget(spin)
-        layout.addLayout(btn_row)
+        control = Control(False, stage)
+        control.set_raw(current_gain)
+        layout.addWidget(control)
+        buttons = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Apply).clicked.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
 
         if dialog.exec() != QDialog.Accepted:
             return
-
-        new_strength = int(slider.value())
-        conn["strength"] = new_strength
-        conn["strength_raw"] = new_strength * 100
-        self._refresh_current_details()
-        self._refresh_routing_view()
+        control.spin.interpretText()
+        routing = self.routing_editor
+        if (staged_gain == current_gain or routing.live or routing.busy
+                or conn_index >= len(self.connections) or self.connections[conn_index] is not conn
+                or wire_gain(conn) != current_gain):
+            return
+        routing.classic_gain(conn_index, staged_gain)
 
     def _module_type_label(self, mod_id, config):
         if config and config.get("zoib_placeholder"):
@@ -2468,16 +2072,7 @@ class PatchBuilderEditor(QMainWindow):
         item.setToolTip(tooltip)
         return item
 
-    def _module_start_position(self, config):
-        position = config.get("position", [0]) if config else [0]
-        if isinstance(position, list) and position:
-            try:
-                return int(min(position))
-            except (TypeError, ValueError):
-                return 0
-        if isinstance(position, int):
-            return int(position)
-        return 0
+    _module_start_position = staticmethod(module_start_position)
 
     def _module_relative_positions(self, config, mod_id):
         blocks = config.get("blocks", {}) if config else {}
@@ -2527,12 +2122,29 @@ class PatchBuilderEditor(QMainWindow):
             return max(rel_positions) + 1
         return 1
 
-    def _occupied_positions(self, ignore_index=None):
+    @staticmethod
+    def _has_module_position(config):
+        position = config.get("position")
+        return isinstance(position, int) or bool(position)
+
+    def _normalize_module_positions(self, modules):
+        for mod_id, config in modules:
+            if "panel_key" in config:
+                continue
+            position = config.get("position")
+            if isinstance(position, int):
+                config["position"] = [position]
+            elif not position:
+                self._assign_module_position(config, mod_id, modules=modules)
+
+    def _occupied_positions(self, ignore_index=None, *, modules=None):
+        if modules is None:
+            modules = self.selected_modules
         occupied = {}
-        for idx, (mod_id, cfg) in enumerate(self.selected_modules):
+        for idx, (mod_id, cfg) in enumerate(modules):
             if ignore_index is not None and idx == ignore_index:
                 continue
-            if not cfg.get("position"):
+            if not self._has_module_position(cfg):
                 continue
             page = cfg.get("page", 0)
             module_positions = self._module_absolute_positions(mod_id, cfg)
@@ -2546,7 +2158,8 @@ class PatchBuilderEditor(QMainWindow):
             page, list(range(int(start), int(start) + int(span))), ignore_index=ignore_index
         )
 
-    def _assign_module_position(self, config, mod_id=None, preferred_start=0, module_index=None, preferred_page=None):
+    def _assign_module_position(self, config, mod_id=None, preferred_start=0, module_index=None,
+                                preferred_page=None, *, modules=None):
         if mod_id is None:
             mod_id = config.get("mod_idx", 0)
         rel_positions = self._module_relative_positions(config, mod_id)
@@ -2554,7 +2167,7 @@ class PatchBuilderEditor(QMainWindow):
         start = max(0, int(preferred_start))
         max_pos = 39
         page = config.get("page", 0) if preferred_page is None else preferred_page
-        occupied_by_page = self._occupied_positions(ignore_index=module_index)
+        occupied_by_page = self._occupied_positions(ignore_index=module_index, modules=modules)
         max_page = max(page, max(occupied_by_page.keys(), default=0))
 
         if span > max_pos + 1:
@@ -2795,9 +2408,7 @@ class PatchBuilderEditor(QMainWindow):
         return f"Block {block_index}"
 
     def _module_blocks(self, mod_id, config):
-        if config and config.get("blocks"):
-            return config["blocks"]
-        return self.module_index.get(str(mod_id), {}).get("blocks", {})
+        return module_blocks(self.module_index, mod_id, config)
 
     def _block_type_for_module(self, mod_id, config, block_index):
         if block_index is None:
@@ -2880,61 +2491,38 @@ class PatchBuilderEditor(QMainWindow):
         combo.blockSignals(False)
 
     def _build_options_section(self, mod_id, config, module_index):
-        mod = self.module_index.get(str(mod_id), {})
-        options_def = mod.get("options", {})
-
-        if "options" not in config:
-            config["options"] = {}
-        if "options_binary" not in config:
-            config["options_binary"] = {}
-
         options_group = QGroupBox("Module Options")
         options_grid = QGridLayout(options_group)
 
-        color_names = [PatchBinary._get_color_name(i) for i in range(1, 16)]
-        current_color = config.get("color", "Blue")
-        color_combo = QComboBox()
-        color_combo.blockSignals(True)
-        for idx, name in enumerate(color_names):
-            color_combo.addItem(name.lower(), idx)
-            if name == current_color:
-                color_combo.setCurrentIndex(idx)
-        custom = config.get("mod_idx") == ZOIB_MODULE_ID
-        if not custom:
-            config["color"] = color_names[color_combo.currentIndex()]
-        elif config["function_id"] not in self.zoib_layouts:
-            color_combo.setEnabled(False)
-        color_combo.blockSignals(False)
-        color_combo.currentIndexChanged.connect(
-            lambda idx, mi=module_index, colors=color_names: self._on_color_changed(
-                mi, colors, idx
-            )
-        )
-        option_rows = [(QLabel("color"), color_combo)]
+        editable = config.get("mod_idx") != ZOIB_MODULE_ID or config["function_id"] in self.zoib_layouts
 
-        options = config.get("zoib_options", []) if custom else options_def.items()
-        for i, (opt_name, values) in enumerate(options):
-            if not isinstance(values, list) or not values:
-                continue
+        def option_combo(values, current, slot=None):
             combo = QComboBox()
             for idx, value in enumerate(values):
                 combo.addItem(str(value), idx)
-            if custom:
-                combo.setCurrentIndex(config["options_binary"][i])
-                combo.setEnabled(config["function_id"] in self.zoib_layouts)
-                combo.currentIndexChanged.connect(
-                    lambda value, option=i: self._change_custom_option(module_index, option, value)
-                )
-            else:
-                current = config["options"].get(opt_name, values[0])
-                combo.setCurrentIndex(values.index(current) if current in values else 0)
-                config["options"][opt_name] = values[combo.currentIndex()]
-                config["options_binary"][opt_name] = combo.currentIndex()
-                combo.currentIndexChanged.connect(
-                    lambda idx, name=opt_name, vals=values, mi=module_index: self._on_option_changed(
-                        mi, name, vals, idx
-                    )
-                )
+            previous = current if 0 <= current < len(values) else 0
+            combo.setCurrentIndex(previous)
+            combo.setEnabled(editable)
+
+            def changed(value):
+                changes = {} if slot is None else {slot: value}
+                color = COLORS[value] if slot is None and value >= 0 else None
+                if value < 0 or not self.routing_editor.classic_options(module_index, changes, color=color):
+                    with QSignalBlocker(combo):
+                        combo.setCurrentIndex(previous)
+
+            combo.currentIndexChanged.connect(changed)
+            return combo
+
+        color = config.get("color", "Blue")
+        current_color = COLORS.index(color) if color in COLORS else 0
+        color_combo = option_combo([name.lower() for name in COLORS], current_color)
+        option_rows = [(QLabel("color"), color_combo)]
+
+        for slot, (opt_name, values, current) in enumerate(fields(self.module_index, mod_id, config)):
+            if not isinstance(values, list) or not values:
+                continue
+            combo = option_combo(values, current, slot)
             label = QLabel()
             label.setTextFormat(Qt.PlainText)
             label.setText(opt_name)
@@ -2949,80 +2537,13 @@ class PatchBuilderEditor(QMainWindow):
         # Reset button moved to top section next to override button.
         return options_group
 
-    def _change_custom_option(self, module_index, option, value):
-        mod_id, config = self.selected_modules[module_index]
-        layout = self.zoib_layouts[config["function_id"]]
-        try:
-            if option is None:
-                fid = config["function_id"]
-                defaults = new_custom_module(fid, self.zoib_catalog[fid], layout)
-                updated = config.copy()
-                for key in ("options_binary", "color", "blocks", "parameters", "parameters_raw", "params", "size"):
-                    updated[key] = defaults[key]
-                updated.pop("header_color_id", None)
-                updated, wires = remap_custom_connections(config, updated, layout, module_index, self.connections)
-                if self.module_overrides.pop(mod_id, None) is not None:
-                    self._save_module_overrides()
-            else:
-                updated, wires = change_option(config, layout, option, value, module_index, self.connections)
-        except ValueError as error:
-            self._refresh_current_details()
-            QMessageBox.warning(self, "Cannot Change Option", str(error))
-            return
-        if self._module_span_length(updated, mod_id) > self._module_span_length(config, mod_id):
-            self._assign_module_position(updated, mod_id, self._module_start_position(config), module_index)
-        self.selected_modules[module_index] = (mod_id, updated)
-        self.connections = wires
-        self._refresh_current_details()
-        self._refresh_routing_view()
-
-    def _on_option_changed(self, module_index, option_name, values, index):
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        mod_id, config = self.selected_modules[module_index]
-        if "options" not in config:
-            config["options"] = {}
-        if "options_binary" not in config:
-            config["options_binary"] = {}
-        config["options"][option_name] = values[index]
-        config["options_binary"][option_name] = index
-        self._recalc_module_blocks_and_params(module_index)
-        self._refresh_current_details()
-        self._refresh_routing_view()
-
-    def _on_color_changed(self, module_index, colors, index):
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        mod_id, config = self.selected_modules[module_index]
-        if config.get("color") != colors[index]:
-            config.pop("header_color_id", None)
-        config["color"] = colors[index]
-        self._recalc_module_blocks_and_params(module_index)
-        self._refresh_current_details()
-        self._refresh_routing_view()
-
     def _reset_options(self, module_index):
         if module_index < 0 or module_index >= len(self.selected_modules):
             return
-        mod_id, config = self.selected_modules[module_index]
-        if config.get("mod_idx") == ZOIB_MODULE_ID:
-            self._change_custom_option(module_index, None, None)
-            return
-        self.module_overrides.pop(str(mod_id), None)
-        self._save_module_overrides()
-        defaults = self._default_module_config_base(mod_id)
-        config["options"] = defaults.get("options", {})
-        config["options_binary"] = defaults.get("options_binary", {})
-        if config.get("color") != defaults.get("color", "Blue"):
-            config.pop("header_color_id", None)
-        config["color"] = defaults.get("color", "Blue")
-        config["blocks"] = defaults.get("blocks", {})
-        config["parameters"] = defaults.get("parameters", {})
-        config["params"] = defaults.get("params", config.get("params", 0))
-        config["params_auto"] = defaults.get("params_auto", True)
-        self._recalc_module_blocks_and_params(module_index)
-        self._refresh_current_details()
-        self._refresh_routing_view()
+        mod_id = self.selected_modules[module_index][0]
+        if self.routing_editor.classic_options(module_index, {}, reset=True):
+            if self.module_overrides.pop(str(mod_id), None) is not None:
+                self._save_module_overrides()
 
     def _build_params_section(self, mod_id, config, module_index):
         if config.get("mod_idx") == ZOIB_MODULE_ID:
@@ -3038,14 +2559,6 @@ class PatchBuilderEditor(QMainWindow):
 
         params_group = QGroupBox("Parameters")
         params_form_layout = QVBoxLayout(params_group)
-
-        starred_params = config.get("starred_params")
-        if not isinstance(starred_params, set):
-            starred_params = set(starred_params) if starred_params else set()
-        starred_cc = config.get("starred_cc")
-        if not isinstance(starred_cc, dict):
-            starred_cc = dict(starred_cc) if starred_cc else {}
-        used_display = set(self._all_starred_cc_values())
 
         order = self._param_order(
             mod_id, self._module_blocks(mod_id, config), use_order_field=False
@@ -3092,10 +2605,9 @@ class PatchBuilderEditor(QMainWindow):
             display_label.setMinimumWidth(70)
             param_h_layout.addWidget(display_label)
             star_checkbox = QCheckBox("")
-            star_checkbox.setChecked(param_name in starred_params)
-            star_checkbox.setProperty("param_name", param_name)
-            star_checkbox.setProperty("module_index", module_index)
-            star_checkbox.toggled.connect(self.on_param_star_toggled)
+            star_checkbox.toggled.connect(
+                lambda checked, name=param_name: self.routing_editor.classic_star(module_index, name, checked=checked)
+            )
             param_h_layout.addWidget(star_checkbox)
             cc_label = QLabel("Starred CC")
             param_h_layout.addWidget(cc_label)
@@ -3103,15 +2615,10 @@ class PatchBuilderEditor(QMainWindow):
             cc_spinbox.setMinimum(-1)
             cc_spinbox.setMaximum(127)
             cc_spinbox.setSpecialValueText("")
-            if param_name in starred_cc:
-                cc_value = int(starred_cc.get(param_name, 0))
-            else:
-                cc_value = -1
-            cc_spinbox.setValue(cc_value)
-            cc_spinbox.setProperty("param_name", param_name)
-            cc_spinbox.setProperty("module_index", module_index)
-            cc_spinbox.valueChanged.connect(self.on_param_cc_changed)
-            cc_spinbox.setEnabled(param_name in starred_params)
+            cc_spinbox.setKeyboardTracking(False)
+            cc_spinbox.valueChanged.connect(
+                lambda value, name=param_name: self.routing_editor.classic_star(module_index, name, cc=value)
+            )
             param_h_layout.addWidget(cc_spinbox)
 
             control_key = f"{module_index}_{param_name}"
@@ -3126,9 +2633,10 @@ class PatchBuilderEditor(QMainWindow):
                 "module_index": module_index,
                 "param_name": param_name,
             }
+            self.sync_star_controls(module_index, param_name)
 
-            param_slider.valueChanged.connect(self.on_parameter_slider_changed)
-            param_spinbox.valueChanged.connect(self.on_parameter_spinbox_changed)
+            param_slider.valueChanged.connect(self.on_parameter_changed)
+            param_spinbox.valueChanged.connect(self.on_parameter_changed)
 
             params_form_layout.addLayout(param_h_layout)
 
@@ -3150,21 +2658,6 @@ class PatchBuilderEditor(QMainWindow):
             return
         mod_id, config = self.selected_modules[self.current_module_index]
         self.show_module_details(mod_id, config, self.current_module_index)
-
-    def _recalc_module_blocks_and_params(self, module_index):
-        if module_index < 0 or module_index >= len(self.selected_modules):
-            return
-        mod_id, config = self.selected_modules[module_index]
-        if config.get("mod_idx") == ZOIB_MODULE_ID:
-            return
-        try:
-            self._update_stock_config(mod_id, config)
-        except (KeyError, IndexError, TypeError, ValueError):
-            return
-        if config.get("position"):
-            positions = self._module_absolute_positions(mod_id, config)
-            if not self._is_positions_free(config.get("page", 0), positions, module_index):
-                self._assign_module_position(config, mod_id=mod_id, module_index=module_index)
 
     def _update_stock_config(self, mod_id, config):
         """Recalculate a stock configuration without moving or publishing it."""
@@ -3255,6 +2748,8 @@ class PatchBuilderEditor(QMainWindow):
             return [], None
         mod_id, config = self.selected_modules[module_index]
         page = int(config.get("page", 0))
+        if not self._has_module_position(config):
+            return [], page
         return self._module_absolute_positions(mod_id, config), page
 
     def _occupied_positions_exact(self, page, ignore_index=None):
@@ -3298,47 +2793,6 @@ class PatchBuilderEditor(QMainWindow):
 
     def _on_page_layout_drop(self, module_number, origin_pos, target_page, target_pos):
         self._move_module_to_position(module_number, target_page, target_pos, origin_pos=origin_pos)
-
-    def _update_page_name(self, page_index, name):
-        if self.routing_editor.live or not 0 <= page_index < 64:
-            return
-        pages = self._build_patch_dict()["pages"]
-        if page_index < len(pages) and name.strip() == (pages[page_index] or f"Page {page_index + 1}"):
-            return
-        self._ensure_pending_pages()
-        while len(self._pending_pages) <= page_index:
-            self._pending_pages.append("")
-        self._pending_pages[int(page_index)] = name.strip()
-        self._pending_page_names[int(page_index)] = name.strip()
-        self.routing_editor.pages_changed()
-
-    def _ensure_pending_pages(self):
-        self._pending_pages = self._build_patch_dict()["pages"]
-
-    def _add_page_layout_page(self):
-        if self.routing_editor.live or len(self.routing_editor.doc.pages) >= 64:
-            return
-        self._ensure_pending_pages()
-        next_index = len(self._pending_pages) + 1
-        self._pending_pages.append(f"Page {next_index}")
-        self.routing_editor.pages_changed(refresh=True)
-
-    def _remove_page_layout_page(self):
-        if self.routing_editor.live:
-            return
-        self._ensure_pending_pages()
-        if len(self._pending_pages) <= 1:
-            return
-        last_index = len(self._pending_pages) - 1
-        if any(int(cfg.get("page", 0)) == last_index for _, cfg in self.selected_modules):
-            return
-        self._pending_pages.pop()
-        self._pending_page_names.pop(last_index, None)
-        self.routing_editor.pages_changed(refresh=True)
-
-    def _refresh_routing_view(self):
-        if self.routing_editor:
-            self.routing_editor.classic_changed()
 
     def _connection_exists(self, source_mod, source_block, dest_mod, dest_block):
         source_key = f"{int(source_mod)}.{int(source_block)}"

@@ -1,6 +1,10 @@
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -9,9 +13,12 @@ from PySide6.QtCore import QPoint, QPointF, QTimer, Qt
 from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import QMenu
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QMainWindow, QMessageBox, QTreeWidget, QLineEdit
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QListWidget,
+    QMainWindow, QMessageBox, QPushButton, QSpinBox, QTreeWidget, QLineEdit,
+)
 
-from zoia_lib.backend import zoib_live
+from zoia_lib.backend import zoib, zoib_live
 from zoia_lib.backend.patch_binary import PatchBinary
 from zoia_lib.backend.patch_encode import PatchEncoder
 from zoia_lib.interface.ZOIALibrarian_editor import PatchBuilderEditor, PageLayoutCell, ZOIALibrarianEditor
@@ -65,8 +72,13 @@ class TestRoutingEditor(unittest.TestCase):
                 editor = PatchBuilderEditor(patch_dict=doc, from_device=True)
                 self.addCleanup(editor.close)
                 self.assertEqual(encoder.encode(editor._build_patch_dict(), param_order_mode="order"), image)
-                editor._pending_page_names = {1: "Voices"}
-                editor._on_color_changed(0, ["Green"], 0)
+                editor.toggle_page_layout_view()
+                grid = editor.page_layout_window.centralWidget()
+                name = grid.container.findChild(QLineEdit, "page_name_1")
+                name.setText("Voices")
+                name.editingFinished.emit()
+                editor.selected_list.setCurrentRow(0)
+                self.classic_option_combo(editor, "color").setCurrentText("green")
                 edited = PatchBinary().parse_data(encoder.encode(editor._build_patch_dict()))
                 self.assertEqual(edited["pages"], ["", "Voices"])
                 self.assertEqual(edited["modules"][0]["header_color_id"], 2)
@@ -683,7 +695,7 @@ class TestRoutingEditor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Disconnect"):
             stage_options(self.editor, 2, {3: 1})
         self.view.undo.click()
-        self.editor.selected_modules[2][1]["starred_params"] = {"cv_control"}
+        self.view._submit(self.doc.change_star(2, "cv_control", checked=True), "edit")
         with self.assertRaisesRegex(ValueError, "Unstar"):
             stage_options(self.editor, 2, {3: 1})
         change = stage_options(self.editor, 2, {0: 1})
@@ -691,7 +703,196 @@ class TestRoutingEditor(unittest.TestCase):
         self.assertTrue(self.doc.dirty)
         self.assertFalse(self.view.live_check.isEnabled())
         self.assertEqual(self.doc.values, self.doc.baseline)
-        self.assertEqual(len(list(self.doc.differences())), 1)
+        differences = list(self.doc.differences())
+        self.assertEqual(len(differences), 2)
+        self.assertIn("Starred", differences[0])
+        self.assertIn("waveform", differences[1])
+        self.view.undo.click()
+        self.assertEqual(list(self.doc.differences()), differences[:1])
+        self.view.undo.click()
+        self.assertFalse(self.doc.dirty)
+
+    def classic_option_combo(self, editor, name):
+        group = next(group for group in editor.details_scroll.widget().findChildren(QGroupBox)
+                     if group.title() == "Module Options")
+        grid = group.layout()
+        for index in range(grid.count()):
+            label = grid.itemAt(index).widget()
+            if isinstance(label, QLabel) and label.text() == name:
+                row, column, _, _ = grid.getItemPosition(index)
+                return grid.itemAtPosition(row, column + 1).widget()
+        self.fail(f"No Classic inline option named {name}")
+
+    def test_classic_inline_color_preserves_rack_history_and_native_header(self):
+        editor, view = self.editor, self.view
+        editor.selected_modules[3][1].update(color="Blue", header_color_id=3)
+        editor.connections.append(dict(source="2.3", destination="3.1", strength_raw=9175))
+        self.doc.reset()
+        encoder = PatchEncoder()
+
+        def image():
+            return encoder.encode(editor._build_patch_dict())
+
+        original = image()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        after_knob = image()
+        before = deepcopy(view._classic_data())
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(3)
+        combo = self.classic_option_combo(editor, "color")
+        self.assertEqual(combo.currentText(), "blue")
+        combo.setCurrentText("blue")
+        self.app.processEvents()
+        self.assertEqual(view._classic_data(), before)
+        self.assertEqual(self.doc.undo, history)
+
+        combo.setCurrentText("green")
+        self.app.processEvents()
+        self.assertEqual(self.doc.undo[:-1], history)
+        self.assertEqual(editor.selected_list.currentRow(), 3)
+        self.assertEqual(self.classic_option_combo(editor, "color").currentText(), "green")
+        self.assertTrue(any("Color" in line and "Green" in line for line in self.doc.differences()))
+        after_color = image()
+        parsed = PatchBinary().parse_data(after_color)
+        self.assertEqual(parsed["modules"][3]["header_color_id"], 2)
+        self.assertEqual(parsed["colors"][3], 2)
+        self.assertEqual(parsed["connections"][0]["strength_raw"], 9175)
+        self.assertEqual(parsed["modules"][3]["parameters_raw"][0], 18345)
+
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        for expected in (after_knob, original):
+            view.undo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+        self.assertFalse(self.doc.dirty)
+        view.tabs.setCurrentWidget(view.classic)
+        for expected in (after_knob, after_color):
+            view.redo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+
+    def test_classic_color_display_and_rejection_leave_missing_color_untouched(self):
+        editor, view = self.editor, self.view
+        config = editor.selected_modules[2][1]
+        config.pop("color")
+        self.doc.reset()
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(2)
+        combo = self.classic_option_combo(editor, "color")
+        self.assertEqual(combo.currentText(), "blue")
+        self.assertNotIn("color", config)
+        with patch("zoia_lib.interface.routing_editor.stage_options", side_effect=ValueError("Rejected")):
+            combo.setCurrentText("red")
+        self.app.processEvents()
+        self.assertEqual(combo.currentText(), "blue")
+        self.assertNotIn("color", editor.selected_modules[2][1])
+        self.assertFalse(self.doc.undo)
+
+    def test_classic_inline_option_rejects_connected_and_starred_jack_changes(self):
+        encoder = PatchEncoder()
+        for connected, starred, reason in ((True, False, "Disconnect"), (False, True, "Unstar"),
+                                            (True, True, "Unstar")):
+            with self.subTest(connected=connected, starred=starred):
+                data = deepcopy(self.data)
+                if starred:
+                    data["starred"] = [dict(module=2, block=0, midi_cc=10)]
+                editor = PatchBuilderEditor(patch_dict=data)
+                self.addCleanup(editor.close)
+                view = editor.routing_editor
+                view.tabs.setCurrentWidget(view.rack)
+                view._edit(None, "3.1", 32456)
+                if connected:
+                    view._edit("2.3", "2.0", 8123)
+                view.tabs.setCurrentWidget(view.classic)
+                editor.selected_list.setCurrentRow(2)
+                editor.module_overrides["5"] = {"options": {"waveform": "sine"}}
+                before = deepcopy(view._classic_data())
+                overrides = deepcopy(editor.module_overrides)
+                history = view.doc.undo.copy()
+                image = encoder.encode(editor._build_patch_dict(), param_order_mode="order")
+
+                combo = self.classic_option_combo(editor, "input")
+                self.assertEqual(combo.currentText(), "cv")
+                combo.setCurrentIndex(combo.findText("tap"))
+                self.app.processEvents()
+                self.assertEqual(combo.currentText(), "cv")
+                self.assertIn(reason, editor.statusBar().currentMessage())
+                self.assertEqual(view._classic_data(), before)
+                self.assertEqual(editor.module_overrides, overrides)
+                self.assertEqual(view.doc.undo, history)
+                self.assertEqual(encoder.encode(editor._build_patch_dict(), param_order_mode="order"), image)
+
+    def test_classic_inline_option_commits_once_and_rolls_back_failed_recalculation(self):
+        view = self.view
+        view._edit("2.3", "2.0", 8123)
+        view.tabs.setCurrentWidget(view.classic)
+        self.editor.selected_list.setCurrentRow(2)
+        before = deepcopy(view._classic_data())
+        history = self.doc.undo.copy()
+        combo = self.classic_option_combo(self.editor, "waveform")
+        with patch.object(self.editor, "_update_stock_config", side_effect=KeyError("blocks")):
+            combo.setCurrentIndex(combo.findText("sine"))
+        self.assertEqual(combo.currentText(), "square")
+        self.assertIn("Cannot resolve", self.editor.statusBar().currentMessage())
+        self.assertEqual(view._classic_data(), before)
+        self.assertEqual(self.doc.undo, history)
+
+        combo.setCurrentIndex(combo.findText("sine"))
+        self.app.processEvents()
+        self.assertEqual(self.classic_option_combo(self.editor, "waveform").currentText(), "sine")
+        self.assertEqual(self.doc.undo[:-1], history)
+        self.assertEqual(len(self.doc.undo), len(history) + 1)
+        self.assertEqual(self.editor.connections, before[1])
+        self.assertIn("waveform", next(self.doc.differences()))
+        view.undo.click()
+        self.assertEqual(view._classic_data(), before)
+
+    def test_classic_stock_reset_validates_before_forgetting_override(self):
+        editor, view = self.editor, self.view
+        view._submit(stage_options(editor, 2, {1: 1}), "edit")
+        view._edit("2.3", "2.2", 8123)
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(2)
+        star = editor.param_controls["2_swing_amount"]["star_checkbox"]
+        star.click()
+        view._sync_classic()
+        editor.module_overrides["5"] = {"options": {"swing_control": "on"}}
+
+        def reset():
+            root = editor.details_scroll.widget()
+            next(button for button in root.findChildren(QPushButton)
+                 if button.text() == "Reset to Module Defaults").click()
+
+        before = deepcopy(view._classic_data())
+        history = self.doc.undo.copy()
+        with patch.object(editor, "_save_module_overrides") as save:
+            reset()
+            self.assertIn("Unstar", editor.statusBar().currentMessage())
+            self.assertEqual(view._classic_data(), before)
+            self.assertEqual(self.doc.undo, history)
+            save.assert_not_called()
+
+            editor.param_controls["2_swing_amount"]["star_checkbox"].click()
+            reset()
+            self.assertIn("Disconnect", editor.statusBar().currentMessage())
+            self.assertIn("5", editor.module_overrides)
+            save.assert_not_called()
+
+            view._sync_classic()
+            view._edit("2.3", "2.2", None)
+            reset()
+            self.assertEqual(self.classic_option_combo(editor, "swing_control").currentText(), "off")
+            self.assertNotIn("5", editor.module_overrides)
+            save.assert_called_once()
+            view.undo.click()
+            self.assertEqual(self.classic_option_combo(editor, "swing_control").currentText(), "on")
+            self.assertNotIn("5", editor.module_overrides)
 
     def test_live_options_send_once_and_commit_readback(self):
         self.arm()
@@ -741,6 +942,26 @@ class TestRoutingEditor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "255"):
             stage_options(self.editor, 4, {0: 31, 5: 7})
 
+    def test_classic_inline_sequencer_options_reject_oversized_saved_state(self):
+        editor, view = self.editor, self.view
+        view._submit(self.doc.add_module("4", 2), "edit")
+        editor.selected_modules[4][1].update(editor._build_patch_dict()["modules"][4])
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(4)
+        self.classic_option_combo(editor, "number_of_pages").setCurrentText("8")
+        self.classic_option_combo(editor, "number_of_steps").setCurrentText("31")
+        before = deepcopy(editor.selected_modules[4][1])
+        history = self.doc.undo.copy()
+        self.assertEqual(before["size_of_saveable_data"], 1004)
+        self.assertEqual(history[-2].options, ((1, 0, 7),))
+
+        steps = self.classic_option_combo(editor, "number_of_steps")
+        steps.setCurrentText("32")
+        self.assertEqual(steps.currentText(), "31")
+        self.assertIn("255 sequencer steps", editor.statusBar().currentMessage())
+        self.assertEqual(editor.selected_modules[4][1], before)
+        self.assertEqual(self.doc.undo, history)
+
     def test_live_module_readback_uses_native_order_and_defaults(self):
         self.arm()
         view = self.view
@@ -776,6 +997,188 @@ class TestRoutingEditor(unittest.TestCase):
     def cell(self, page, pos):
         return next(c for c in self.view.pads.container.findChildren(PageLayoutCell)
                     if (c._page_index, c._position) == (page, pos))
+
+    def test_page_views_and_cancelled_export_preserve_working_positions(self):
+        editor, view = self.editor, self.view
+
+        def switch_views():
+            with patch.object(editor, "_build_patch_dict", wraps=editor._build_patch_dict) as build:
+                for view_tab in (view.rack, view.classic, view.simple, view.routing, view.pads):
+                    view.tabs.setCurrentWidget(view_tab)
+                    self.app.processEvents()
+            build.assert_not_called()
+
+        def refresh_layout():
+            with patch.object(editor, "_build_patch_dict", wraps=editor._build_patch_dict) as build:
+                editor._refresh_page_layout_view()
+                editor._refresh_page_layout_view()
+            build.assert_not_called()
+
+        def cancel_export():
+            mid = editor.selected_modules[2][0]
+            with patch.dict(editor.module_index[mid], cpu=101), \
+                 patch.object(QMessageBox, "warning", return_value=QMessageBox.Cancel) as warning:
+                editor.export_btn.click()
+            warning.assert_called_once()
+            self.assertEqual(warning.call_args.args[1], "High CPU Usage")
+
+        for operation in (switch_views, refresh_layout, cancel_export):
+            for placement in ({}, {"position": []}, {"position": 0}, {"position": [0]}):
+                with self.subTest(operation=operation.__name__, placement=placement):
+                    view.tabs.setCurrentWidget(view.classic)
+                    editor.toggle_page_layout_view()
+                    config = editor.selected_modules[2][1]
+                    original = config.pop("position")
+                    config.update(placement)
+                    before = deepcopy(editor.selected_modules)
+                    try:
+                        operation()
+                        self.assertEqual(editor.selected_modules, before)
+                    finally:
+                        config["position"] = original
+                        if editor.page_layout_window:
+                            editor.page_layout_window.close()
+                        self.app.processEvents()
+
+    def test_load_and_export_place_missing_modules_without_moving_native_positions(self):
+        data = deepcopy(self.data)
+        data["modules"][2].pop("position")
+        data["modules"][2]["page"] = 1
+        data["modules"][3]["position"] = 0
+        editor = PatchBuilderEditor(patch_dict=data)
+        self.addCleanup(editor.close)
+        lfo, filter_config = [entry[1] for entry in editor.selected_modules[2:]]
+        self.assertEqual(filter_config["position"], [0])
+        self.assertEqual(lfo["page"], 1)
+        self.assertEqual(lfo["position"], [len(filter_config["blocks"])])
+
+        # Even incomplete working configs can be serialized without updating them.
+        lfo["position"] = []
+        filter_config["position"] = 0
+        before = deepcopy(editor.selected_modules)
+        encoder = PatchEncoder()
+        first = encoder.encode(editor._build_patch_dict(), param_order_mode="order")
+        self.assertEqual(encoder.encode(editor._build_patch_dict(), param_order_mode="order"), first)
+        self.assertEqual(editor.selected_modules, before)
+        decoded = PatchBinary().parse_data(first)
+        self.assertEqual(min(decoded["modules"][2]["position"]), len(filter_config["blocks"]))
+        self.assertEqual(min(decoded["modules"][3]["position"]), 0)
+
+    def test_page_controls_preserve_rack_history(self):
+        editor, view = self.editor, self.view
+        encoder = PatchEncoder()
+
+        def image():
+            return encoder.encode(editor._build_patch_dict())
+
+        original = image()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        after_knob = image()
+        modules = deepcopy(editor.selected_modules)
+        for floating in (False, True):
+            with self.subTest(floating=floating):
+                view.tabs.setCurrentWidget(view.classic if floating else view.pads)
+                if floating:
+                    editor.toggle_page_layout_view()
+                    grid = editor.page_layout_window.centralWidget()
+                else:
+                    grid = view.pads
+                self.app.processEvents()
+                edit = grid.container.findChild(QLineEdit, "page_name_1")
+                edit.selectAll()
+                QTest.keyClicks(edit, "Voices")
+                QTest.keyClick(edit, Qt.Key_Return)
+                self.app.processEvents()
+                after_rename = image()
+                self.assertEqual(PatchBinary().parse_data(after_rename)["pages"][1], "Voices")
+                self.assertEqual(self.doc.undo[:-1], history)
+                grid.add_page.click()
+                self.app.processEvents()
+                after_add = image()
+                self.assertEqual(PatchBinary().parse_data(after_add)["pages"][2], "Page 3")
+                self.assertEqual(self.doc.undo[:-2], history)
+                grid.remove_page.click()
+                self.app.processEvents()
+                self.assertEqual(image(), after_rename)
+                self.assertEqual(self.doc.undo[:-3], history)
+                self.assertEqual(editor.selected_modules, modules)
+                self.assertFalse(grid.remove_page.isEnabled())
+                view.tabs.setCurrentWidget(view.rack)
+                self.app.processEvents()
+                for expected in (after_add, after_rename, after_knob, original):
+                    view.undo.click()
+                    self.app.processEvents()
+                    self.assertEqual(image(), expected)
+                self.assertFalse(self.doc.dirty)
+                for expected in (after_knob, after_rename, after_add, after_rename):
+                    view.redo.click()
+                    self.app.processEvents()
+                    self.assertEqual(image(), expected)
+                for _ in range(3):
+                    view.undo.click()
+                self.assertEqual(self.doc.undo, history)
+
+    def test_page_review_and_discard_restore_sparse_names_and_knob(self):
+        editor, view = self.editor, self.view
+        view.tabs.setCurrentWidget(view.pads)
+        original = PatchEncoder().encode(editor._build_patch_dict())
+        edit = view.pads.container.findChild(QLineEdit, "page_name_1")
+        edit.editingFinished.emit()
+        self.assertFalse(self.doc.undo)
+        edit.setText("Voices")
+        edit.editingFinished.emit()
+        self.assertTrue(view.review.isEnabled())
+        self.assertFalse(view.live_check.isEnabled())
+        self.assertEqual(list(self.doc.differences()), ["Page 2 · unnamed → Voices"])
+        view.pads.add_page.click()
+        view._edit(None, "3.1", 23456)
+        self.assertEqual(len(self.doc.undo), 3)
+
+        def discard():
+            dialog = self.app.activeModalWidget()
+            next(button for button in dialog.buttons() if "Discard" in button.text()).click()
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Discard):
+            QTimer.singleShot(0, discard)
+            view.review.click()
+        self.app.processEvents()
+        self.assertFalse(self.doc.dirty)
+        self.assertFalse(self.doc.undo)
+        self.assertTrue(view.live_check.isEnabled())
+        self.assertEqual(self.doc.values[None, "3.1"], 12345)
+        self.assertEqual(len(self.doc.pages), 2)
+        self.assertEqual(PatchEncoder().encode(editor._build_patch_dict()), original)
+
+    def test_blank_added_page_survives_sparse_export_and_undo(self):
+        data = deepcopy(self.data)
+        data.update(page_name_count=0, pages=["", ""])
+        editor = PatchBuilderEditor(patch_dict=data)
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        view.tabs.setCurrentWidget(view.pads)
+        encoder = PatchEncoder()
+        original = encoder.encode(editor._build_patch_dict())
+        view.pads.add_page.click()
+        edit = view.pads.container.findChild(QLineEdit, "page_name_2")
+        edit.clear()
+        edit.editingFinished.emit()
+        saved = encoder.encode(editor._build_patch_dict())
+        parsed = PatchBinary().parse_data(saved)
+        self.assertEqual(parsed["pages"], ["", "", ""])
+        self.assertEqual(parsed["page_name_count"], 3)
+        view.pads.remove_page.click()
+        self.assertEqual(encoder.encode(editor._build_patch_dict()), original)
+        self.assertFalse(view.doc.dirty)
+        view.undo.click()
+        self.assertEqual(encoder.encode(editor._build_patch_dict()), saved)
+        view.undo.click()
+        view.undo.click()
+        self.assertEqual(encoder.encode(editor._build_patch_dict()), original)
 
     def test_pads_and_classic_share_page_layout(self):
         ed, view = self.editor, self.view
@@ -896,6 +1299,939 @@ class TestRoutingEditor(unittest.TestCase):
         self.assertTrue(view.live_check.isEnabled())
         view.redo.click()
         self.assertEqual(self.editor.connections[0]["strength_raw"], 9175)
+
+    def classic_editor_with_ccs(self, frequency_cc, resonance_cc, lfo_cc=30):
+        data = deepcopy(self.data)
+        data["starred"] = [
+            dict(module=2, block=0, midi_cc=lfo_cc),
+            dict(module=3, block=1, midi_cc=frequency_cc),
+            dict(module=3, block=2, midi_cc=resonance_cc),
+        ]
+        editor = PatchBuilderEditor(patch_dict=data)
+        self.addCleanup(editor.close)
+        editor.routing_editor.tabs.setCurrentWidget(editor.routing_editor.classic)
+        editor.selected_list.setCurrentRow(3)
+        return editor
+
+    def encoded_ccs(self, editor):
+        image = PatchEncoder().encode(editor._build_patch_dict(), param_order_mode="order")
+        return {(star["module"], star["block"]): star["midi_cc"]
+                for star in PatchBinary().parse_data(image)["starred"]}
+
+    def test_classic_star_and_cc_preserve_rack_history(self):
+        editor, view = self.editor, self.view
+        encoder = PatchEncoder()
+
+        def image():
+            return encoder.encode(editor._build_patch_dict(), param_order_mode="order")
+
+        original = image()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        after_knob = image()
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(3)
+        controls = editor.param_controls["3_frequency"]
+        star, cc = controls["star_checkbox"], controls["cc_spinbox"]
+        star.click()
+        self.app.processEvents()
+        self.assertTrue(cc.isEnabled())
+        self.assertEqual(cc.value(), 0)
+        after_star = image()
+        with self.subTest(action="star"):
+            self.assertEqual(self.doc.undo[:-1], history)
+
+        cc.lineEdit().selectAll()
+        QTest.keyClicks(cc.lineEdit(), "73")
+        QTest.keyClick(cc.lineEdit(), Qt.Key_Return)
+        self.app.processEvents()
+        after_cc = image()
+        self.assertEqual(self.encoded_ccs(editor), {(3, 1): 73})
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        self.assertEqual(self.doc.undo[:-2], history)
+        self.assertTrue(any("CC 73" in line for line in self.doc.differences()))
+        view.tabs.setCurrentWidget(view.classic)
+        for expected, checked, value in ((after_star, True, 0), (after_knob, False, -1)):
+            view.undo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+            controls = editor.param_controls["3_frequency"]
+            self.assertEqual(controls["star_checkbox"].isChecked(), checked)
+            self.assertEqual(controls["cc_spinbox"].isEnabled(), checked)
+            self.assertEqual(controls["cc_spinbox"].value(), value)
+        view.undo.click()
+        self.assertEqual(image(), original)
+        self.assertFalse(self.doc.dirty)
+        self.assertTrue(view.live_check.isEnabled())
+        for expected in (after_knob, after_star, after_cc):
+            view.redo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+
+    def test_classic_star_only_review_discard_and_live_guard(self):
+        editor, view = self.editor, self.view
+        view.tabs.setCurrentWidget(view.classic)
+        editor.selected_list.setCurrentRow(3)
+        original = deepcopy(editor.selected_modules)
+        controls = editor.param_controls["3_frequency"]
+        controls["star_checkbox"].click()
+        self.assertTrue(view.review.isEnabled())
+        self.assertFalse(view.live_check.isEnabled())
+        controls["cc_spinbox"].setValue(-1)
+        self.assertTrue(self.doc.dirty)
+        self.assertEqual(self.encoded_ccs(editor), {(3, 1): "None"})
+        self.doc.discard()
+        view._modules_changed()
+        self.assertEqual(editor.selected_modules, original)
+        self.assertFalse(self.doc.undo)
+        self.assertFalse(view.review.isEnabled())
+        self.assertTrue(view.live_check.isEnabled())
+
+    def test_classic_cc_only_history_and_imported_order(self):
+        image, expected = self.interleaved_star_patch()
+        editor = PatchBuilderEditor(patch_dict=PatchBinary().parse_data(image))
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        editor.selected_list.setCurrentRow(4)
+        controls = editor.param_controls["4_sustain"]
+        cc = controls["cc_spinbox"]
+        star = controls["star_checkbox"]
+
+        def exported():
+            return PatchEncoder().encode(editor._build_patch_dict(), param_order_mode="order")
+
+        cc.setValue(21)
+        self.assertEqual(cc.value(), 7)
+        self.assertFalse(view.doc.undo)
+        self.assertEqual(exported(), image)
+        cc.setValue(127)
+        self.app.processEvents()
+        self.assertTrue(view.review.isEnabled())
+        changes = list(view.doc.differences())
+        self.assertEqual(len(changes), 1)
+        self.assertIn("CC 7 → CC 127", changes[0])
+        self.assertEqual(PatchBinary().parse_data(exported())["starred"],
+                         [dict(expected[0], midi_cc=127)] + expected[1:])
+        view.undo.click()
+        self.assertEqual(cc.value(), 7)
+        self.assertEqual(exported(), image)
+        self.assertFalse(view.doc.dirty)
+        star.click()
+        star.click()
+        cc.setValue(7)
+        self.assertEqual(PatchBinary().parse_data(exported())["starred"], expected[1:] + expected[:1])
+        self.assertEqual(list(view.doc.differences()), ["Changed starred parameter order"])
+        self.assertFalse(view.doc.redo)
+        for _ in range(3):
+            view.undo.click()
+        self.assertEqual(exported(), image)
+        self.assertFalse(view.doc.dirty)
+
+    def test_classic_cc_change_and_unstar_leave_other_assignments_alone(self):
+        editor = self.classic_editor_with_ccs(10, 20)
+        frequency = editor.param_controls["3_frequency"]["cc_spinbox"]
+        resonance = editor.param_controls["3_resonance"]["cc_spinbox"]
+        star = editor.param_controls["3_resonance"]["star_checkbox"]
+        config = editor.selected_modules[3][1]
+        self.assertEqual((frequency.value(), resonance.value()), (10, 20))
+
+        resonance.stepUp()
+        self.assertEqual((frequency.value(), resonance.value()), (10, 21))
+        self.assertEqual(config["starred_cc"], {"frequency": 10, "resonance": 21})
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10, (3, 2): 21})
+        resonance.setValue(30)
+        self.assertEqual(resonance.value(), 21)
+
+        resonance.setValue(-1)
+        self.assertTrue(star.isChecked())
+        self.assertEqual((frequency.value(), resonance.value()), (10, -1))
+        self.assertEqual(config["starred_cc"], {"frequency": 10})
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10, (3, 2): "None"})
+        resonance.lineEdit().selectAll()
+        QTest.keyClicks(resonance.lineEdit(), "127")
+        self.assertEqual(config["starred_cc"], {"frequency": 10})
+        QTest.keyClick(resonance.lineEdit(), Qt.Key_Return)
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10, (3, 2): 127})
+
+        star.click()
+        self.assertFalse(resonance.isEnabled())
+        self.assertEqual((frequency.value(), resonance.value()), (10, -1))
+        self.assertEqual(config["starred_cc"], {"frequency": 10})
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10})
+        star.click()
+        self.assertEqual((frequency.value(), resonance.value()), (10, 0))
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10, (3, 2): 0})
+
+    def test_classic_cc_rejects_new_conflicts_and_preserves_imported_duplicates(self):
+        editor = self.classic_editor_with_ccs(10, 20, lfo_cc=10)
+        resonance = editor.param_controls["3_resonance"]["cc_spinbox"]
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 10, (3, 1): 10, (3, 2): 20})
+        resonance.setValue(10)
+        self.assertEqual(resonance.value(), 20)
+        resonance.setValue(21)
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 10, (3, 1): 10, (3, 2): 21})
+
+    def test_classic_star_stays_unassigned_when_all_ccs_are_taken(self):
+        editor = self.classic_editor_with_ccs(10, 20)
+        controls = editor.param_controls["3_resonance"]
+        controls["star_checkbox"].click()
+        with patch.object(editor.routing_editor.doc, "_all_starred_cc_values", return_value=set(range(128))):
+            controls["star_checkbox"].click()
+        self.assertTrue(controls["star_checkbox"].isChecked())
+        self.assertEqual(controls["cc_spinbox"].value(), -1)
+        self.assertEqual(self.encoded_ccs(editor), {(2, 0): 30, (3, 1): 10, (3, 2): "None"})
+
+    def interleaved_star_patch(self):
+        editor = self.editor
+        mid = next(k for k, module in editor.module_index.items() if module["name"] == "ADSR")
+        config = editor._default_module_config_base(mid)
+        config.update(page=0, position=[22])
+        editor.selected_modules.append((mid, config))
+        patch = editor._build_patch_dict()
+        patch["starred"] = [
+            dict(module=4, block=config["blocks"]["sustain"]["position"], midi_cc=7),
+            dict(module=3, block=2, midi_cc=21),
+            dict(module=4, block=config["blocks"]["attack"]["position"], midi_cc="None"),
+            dict(module=2, block=99, midi_cc=31),
+            dict(module=4, block=config["blocks"]["decay"]["position"], midi_cc=12),
+        ]
+        patch["meta"]["n_starred"] = len(patch["starred"])
+        return PatchEncoder().encode(patch, param_order_mode="order"), patch["starred"]
+
+    def test_interleaved_star_exports_match_across_hash_seeds(self):
+        image, expected = self.interleaved_star_patch()
+        script = """
+import sys
+from PySide6.QtWidgets import QApplication
+from zoia_lib.backend.patch_binary import PatchBinary
+from zoia_lib.backend.patch_encode import PatchEncoder
+from zoia_lib.interface.ZOIALibrarian_editor import PatchBuilderEditor
+
+app = QApplication(["test", "-platform", "offscreen"])
+editor = PatchBuilderEditor(patch_dict=PatchBinary().parse_data(sys.stdin.buffer.read()))
+encoder = PatchEncoder()
+sys.stdout.buffer.write(encoder.encode(editor._build_patch_dict(), param_order_mode="order"))
+editor.routing_editor.tabs.setCurrentWidget(editor.routing_editor.classic)
+editor.selected_list.setCurrentRow(4)
+star = editor.param_controls["4_sustain"]["star_checkbox"]
+star.click()
+star.click()
+sys.stdout.buffer.write(encoder.encode(editor._build_patch_dict(), param_order_mode="order"))
+"""
+        exports = [
+            subprocess.run(
+                [sys.executable, "-c", script], input=image, capture_output=True, check=True,
+                env=dict(os.environ, PYTHONHASHSEED=str(seed)), timeout=30,
+            ).stdout
+            for seed in (1, 2, 3, 4)
+        ]
+        for seed, exported in enumerate(exports, start=1):
+            with self.subTest(seed=seed):
+                original = PatchBinary().parse_data(exported[:len(image)])
+                edited = PatchBinary().parse_data(exported[len(image):])
+                self.assertEqual(original["starred"], expected)
+                self.assertEqual(edited["starred"], expected[1:] + [dict(expected[0], midi_cc=0)])
+                self.assertEqual(exported, exports[0])
+
+    def test_star_order_survives_reorder_remove_undo_and_restar(self):
+        image, original = self.interleaved_star_patch()
+        editor = PatchBuilderEditor(patch_dict=PatchBinary().parse_data(image))
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        view.tabs.setCurrentWidget(view.classic)
+
+        def exported_stars():
+            data = PatchEncoder().encode(editor._build_patch_dict(), param_order_mode="order")
+            return PatchBinary().parse_data(data)["starred"]
+
+        model = editor.selected_list.model()
+        self.assertTrue(model.moveRow(editor.selected_list.rootIndex(), 4,
+                                      editor.selected_list.rootIndex(), 2))
+        self.app.processEvents()
+        remap = {4: 2, 3: 4, 2: 3}
+        reordered = [dict(star, module=remap[star["module"]]) for star in original]
+        self.assertEqual(exported_stars(), reordered)
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            view._remove_module_at(2)
+        self.assertEqual(exported_stars(), [dict(reordered[1], module=3), dict(reordered[3], module=2)])
+        view.undo.click()
+        self.assertEqual(exported_stars(), reordered)
+        view.redo.click()
+        view.undo.click()
+        self.assertEqual(exported_stars(), reordered)
+
+        editor.selected_list.setCurrentRow(2)
+        star = editor.param_controls["2_sustain"]["star_checkbox"]
+        star.click()
+        self.assertEqual(exported_stars(), reordered[1:])
+        star.click()
+        self.assertEqual(exported_stars(), reordered[1:] + [dict(reordered[0], midi_cc=0)])
+
+    def test_supermodule_stars_append_in_saved_order(self):
+        image, original = self.interleaved_star_patch()
+        editor = PatchBuilderEditor(patch_dict=PatchBinary().parse_data(image))
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        editor.supermodules = [{"modules": [
+            {"mod_id": mid, "config": deepcopy(config)} for mid, config in editor.selected_modules[3:]
+        ]}]
+        view._submit(view.doc.add_module("super:0", 1), "edit")
+        encoded = PatchEncoder().encode(editor._build_patch_dict(), param_order_mode="order")
+        stars = PatchBinary().parse_data(encoded)["starred"]
+        self.assertEqual(stars[:len(original)], original)
+        self.assertEqual([(star["module"], star["block"]) for star in stars[len(original):]],
+                         [(star["module"] + 2, star["block"]) for star in original if star["module"] != 2])
+
+    def test_supermodule_cc_reserves_all_exported_records(self):
+        image, stars = self.interleaved_star_patch()
+        encoder, parser = PatchEncoder(), PatchBinary()
+        unresolved = [*stars[:3], dict(stars[3], midi_cc=0), stars[4]]
+        repeated = [dict(stars[0], midi_cc=0), stars[1], stars[2], stars[0], stars[4]]
+        incoming = [dict(stars[1], midi_cc=0), dict(stars[3], module=3, midi_cc=0), stars[1]]
+        full = [stars[1]] + [dict(stars[3], midi_cc=n) for n in range(128) if n != 21]
+        for case, original, assigned in (
+            ("unresolved", unresolved, [1]), ("repeated", repeated, [1]),
+            ("incoming", incoming, [1, 2, 3]), ("full", full, ["None"]),
+        ):
+            for classic in (False, True):
+                with self.subTest(case=case, classic=classic):
+                    data = parser.parse_data(image)
+                    data["starred"] = original
+                    data["meta"]["n_starred"] = len(original)
+                    editor = PatchBuilderEditor(patch_dict=parser.parse_data(encoder.encode(data)))
+                    self.addCleanup(editor.close)
+                    view = editor.routing_editor
+                    mid, config = editor.selected_modules[3]
+                    group = {"name": "Copy", "modules": [{"mod_id": mid, "config": deepcopy(config)}]}
+                    editor.supermodules = [deepcopy(group)]
+
+                    def decoded():
+                        return parser.parse_data(encoder.encode(editor._build_patch_dict()))["starred"]
+
+                    self.assertEqual(decoded(), original)
+                    if classic:
+                        view.tabs.setCurrentWidget(view.classic)
+                        editor._refresh_supermodule_list()
+                        editor.module_list.setCurrentItem(editor.supermodule_category.child(0))
+                        editor.add_module_btn.click()
+                    else:
+                        view._submit(view.doc.add_module("super:0", 1), "edit")
+                    self.app.processEvents()
+                    copied = [star for star in original if star["module"] == 3]
+                    expected = original + [dict(star, module=5, midi_cc=cc)
+                                           for star, cc in zip(copied, assigned, strict=True)]
+                    self.assertEqual(decoded(), expected)
+                    self.assertEqual(editor.supermodules, [group])
+                    self.assertEqual(editor.selected_modules[5][1]["starred_cc"],
+                                     {} if case == "full" else {"resonance": assigned[-1]})
+                    view.undo.click()
+                    self.assertEqual(decoded(), original)
+                    view.redo.click()
+                    self.assertEqual(decoded(), expected)
+
+    def test_duplicate_reassigns_cc_without_changing_the_original(self):
+        image, original = self.interleaved_star_patch()
+        editor = PatchBuilderEditor(patch_dict=PatchBinary().parse_data(image))
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        view.tabs.setCurrentWidget(view.classic)
+        editor._duplicate_module_at_index(3)
+        expected = [dict(star, module=5) if star["module"] == 4 else star for star in original]
+        expected.append(dict(original[1], module=4, midi_cc=0))
+        self.assertEqual(editor._build_patch_dict()["starred"], expected)
+        view.undo.click()
+        self.assertEqual(editor._build_patch_dict()["starred"], original)
+        view.redo.click()
+        self.assertEqual(editor._build_patch_dict()["starred"], expected)
+
+    def classic_connections_group(self, title):
+        return next(group for group in self.editor.details_scroll.widget().findChildren(QGroupBox)
+                    if group.title() == title)
+
+    def click_classic_remove_cable(self, row=0):
+        group = self.classic_connections_group("Module Connections")
+        group.findChild(QListWidget).setCurrentRow(row)
+        next(button for button in group.findChildren(QPushButton)
+             if button.text() == "Remove Selected Connection").click()
+        self.app.processEvents()
+
+    def test_classic_module_add_and_remove_preserve_rack_history(self):
+        editor, view = self.editor, self.view
+        editor.connections.append(dict(source="2.3", destination="3.1", strength_raw=9175))
+        self.doc.reset()
+        encoder = PatchEncoder()
+
+        def image():
+            return encoder.encode(editor._build_patch_dict())
+
+        original = image()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        after_knob = image()
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        view.tabs.setCurrentWidget(view.classic)
+        tree = editor.module_list
+        tree.setCurrentItem(tree.findItems("LFO", Qt.MatchExactly | Qt.MatchRecursive)[0])
+        editor.add_module_btn.click()
+        self.app.processEvents()
+        self.assertEqual(editor.selected_list.currentRow(), 4)
+        self.assertEqual(editor.selected_modules[4][0], "5")
+        after_add = image()
+        with self.subTest(action="add"):
+            self.assertEqual(self.doc.undo[:-1], history)
+            self.assertTrue(view.review.isEnabled())
+
+        editor.selected_list.setCurrentRow(2)
+        editor.remove_module_btn.click()
+        self.app.processEvents()
+        self.assertFalse(editor.connections)
+        self.assertEqual(self.doc.values[None, "2.1"], 18345)
+        after_remove = image()
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        self.assertEqual(self.doc.undo[:1], history)
+        self.assertEqual(len(self.doc.undo), 3)
+        for expected in (after_add, after_knob, original):
+            view.undo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+        self.assertFalse(self.doc.dirty)
+        for expected in (after_knob, after_add, after_remove):
+            view.redo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+
+    def test_classic_group_add_and_noncontiguous_removal_are_one_step_each(self):
+        editor, view = self.editor, self.view
+        editor.supermodules = [{
+            "name": "Pair",
+            "modules": [dict(mod_id=mid, config=editor._default_module_config_base(mid))
+                        for mid in ("5", "0")],
+            "connections": [dict(source="0.3", destination="1.1", strength_raw=9175)],
+        }]
+        editor._refresh_supermodule_list()
+        view._edit("2.3", "3.1", 8123)
+        view.tabs.setCurrentWidget(view.classic)
+        editor.module_list.setCurrentItem(editor.supermodule_category.child(0))
+        editor.add_module_btn.click()
+        self.app.processEvents()
+        self.assertEqual(len(self.doc.undo), 2)
+        self.assertEqual(editor.selected_list.currentRow(), 4)
+        view._edit("2.3", "5.1", 11200)
+        view._edit("4.3", "3.1", 8654)
+        before = PatchEncoder().encode(editor._build_patch_dict())
+        ids = self.doc.ids.copy()
+        editor.selected_list.clearSelection()
+        for row in (2, 5):
+            editor.selected_list.item(row).setSelected(True)
+        editor.remove_module_btn.click()
+        self.app.processEvents()
+        self.assertEqual(len(self.doc.undo), 5)
+        self.assertEqual(self.doc.ids, [ids[i] for i in (0, 1, 3, 4)])
+        self.assert_cable_endpoints([("3.3", "2.1", 8654)])
+        view.undo.click()
+        self.app.processEvents()
+        self.assertEqual(self.doc.ids, ids)
+        self.assertEqual(PatchEncoder().encode(editor._build_patch_dict()), before)
+        view.redo.click()
+        self.assert_cable_endpoints([("3.3", "2.1", 8654)])
+        for _ in range(4):
+            view.undo.click()
+        self.assertEqual(len(editor.selected_modules), 4)
+        self.assert_cable_endpoints([("2.3", "3.1", 8123)])
+        self.assertEqual(len(self.doc.undo), 1)
+
+    def test_classic_cable_add_and_remove_preserve_rack_knob_history(self):
+        view = self.view
+        encoder = PatchEncoder()
+        original = encoder.encode(self.editor._build_patch_dict())
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        after_knob = encoder.encode(self.editor._build_patch_dict())
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        knob_history = self.doc.undo.copy()
+        self.assertEqual(len(knob_history), 1)
+        view.tabs.setCurrentWidget(view.classic)
+        self.editor.selected_list.setCurrentRow(2)
+
+        group = self.classic_connections_group("Add Connection")
+        form = group.layout()
+        for row, value in enumerate((2, 3, 3, 1)):
+            combo = form.itemAt(row, QFormLayout.FieldRole).widget()
+            combo.setCurrentIndex(combo.findData(value))
+            self.assertEqual(combo.currentData(), value)
+        group.findChild(QSpinBox).setValue(82)
+        group.findChild(QPushButton).click()
+        self.app.processEvents()
+        self.assertEqual(self.doc.undo[:-1], knob_history)
+        self.assertEqual(len(self.doc.undo), 2)
+        self.assertEqual(self.editor.selected_list.currentRow(), 2)
+        with_cable = encoder.encode(self.editor._build_patch_dict())
+        wire = PatchBinary().parse_data(with_cable)["connections"][0]
+        self.assertEqual((wire["source"], wire["destination"], wire["strength_raw"]), ("2.3", "3.1", 8200))
+        self.assertTrue(view.review.isEnabled())
+
+        self.click_classic_remove_cable()
+        self.assertEqual(self.doc.undo[:1], knob_history)
+        self.assertEqual(len(self.doc.undo), 3)
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), after_knob)
+
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        for image in (with_cable, after_knob, original):
+            view.undo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), image)
+        for image in (after_knob, with_cable, after_knob):
+            view.redo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), image)
+        self.doc.discard()
+        self.assertFalse(self.doc.undo)
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), original)
+
+    def test_classic_cable_remove_uses_the_exact_duplicate_or_unresolved_row(self):
+        view = self.view
+        wires = [
+            dict(source="2.3", destination="3.1", strength=81.23),
+            dict(source="2.3", destination="3.1", strength=81, strength_raw=8123,
+                 source_raw=2, source_block_raw=3, dest_raw=3, dest_block_raw=1),
+            dict(source="2.3", destination="3.99", strength=77.77),
+        ]
+        self.editor.connections.extend(deepcopy(wires))
+        self.doc.reset()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        view.tabs.setCurrentWidget(view.classic)
+        self.editor.selected_list.setCurrentRow(2)
+
+        self.click_classic_remove_cable()
+        self.assertTrue(self.doc.dirty)
+        self.assertTrue(any("2 cables → 1 cable" in diff for diff in self.doc.differences()))
+        self.assertEqual(self.editor.connections, wires[1:])
+        self.assertTrue(self.doc.compatible("2.3", "3.1"))
+        self.click_classic_remove_cable(row=1)
+        self.assertEqual(self.editor.connections, wires[1:2])
+        view.undo.click()
+        self.assertEqual(self.editor.connections, wires[1:])
+        view.undo.click()
+        self.assertEqual(self.editor.connections, wires)
+        self.assertFalse(self.doc.compatible("2.3", "3.1"))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        view.undo.click()
+        self.assertEqual(self.doc.values[None, "3.1"], 12345)
+        self.assertFalse(self.doc.dirty)
+
+    def assert_cable_endpoints(self, expected):
+        wires = self.editor.connections
+        self.assertEqual(len(wires), len(expected))
+        for wire, (source, target, _) in zip(wires, expected):
+            self.assertEqual((wire["source"], wire["destination"]), (source, target))
+            self.assertEqual((wire["source_raw"], wire["source_block_raw"]),
+                             tuple(map(int, source.split("."))))
+            self.assertEqual((wire["dest_raw"], wire["dest_block_raw"]),
+                             tuple(map(int, target.split("."))))
+        encoded = PatchEncoder().encode(self.editor._build_patch_dict(), param_order_mode="order")
+        decoded = PatchBinary().parse_data(encoded)["connections"]
+        self.assertEqual([(wire["source"], wire["destination"], wire["strength_raw"])
+                          for wire in decoded], expected)
+
+    def test_classic_duplicate_and_reorder_preserve_rack_history(self):
+        editor, view = self.editor, self.view
+        editor.connections.extend([
+            dict(source="2.3", destination="3.1", strength_raw=9175),
+            dict(source="2.3", destination="3.1", strength_raw=11200),
+            dict(source="2.3", destination="2.0", strength_raw=8123),
+        ])
+        self.doc.reset()
+        encoder = PatchEncoder()
+
+        def image():
+            return encoder.encode(editor._build_patch_dict())
+
+        original = image()
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        after_knob = image()
+        view.tabs.setCurrentWidget(view.classic)
+        modules = editor.selected_list
+        modules.setCurrentRow(2)
+        self.app.processEvents()
+        point = modules.visualItemRect(modules.item(2)).center()
+        self.assertEqual(self.context_event(modules.viewport(), point, 0), ["Duplicate Module"])
+        self.app.processEvents()
+        self.assertEqual(modules.currentRow(), 3)
+        self.assertIsNot(editor.selected_modules[3][1], editor.selected_modules[2][1])
+        self.assert_cable_endpoints([("2.3", "4.1", 9175), ("2.3", "4.1", 11200), ("2.3", "2.0", 8123)])
+        after_duplicate = image()
+        with self.subTest(action="duplicate"):
+            self.assertEqual(self.doc.undo[:-1], history)
+            self.assertEqual(self.doc.ids, [0, 1, 2, 4, 3])
+
+        root = modules.rootIndex()
+        modules.setCurrentRow(4)
+        self.assertTrue(modules.model().moveRow(root, 4, root, 2))
+        self.app.processEvents()
+        self.assert_cable_endpoints([("3.3", "2.1", 9175), ("3.3", "2.1", 11200), ("3.3", "3.0", 8123)])
+        self.assertEqual(self.doc.ids, [0, 1, 3, 2, 4])
+        self.assertEqual(self.doc.values[None, "2.1"], 18345)
+        self.assertEqual(modules.currentRow(), 2)
+        self.assertEqual(self.doc.undo[:1], history)
+        self.assertEqual(len(self.doc.undo), 3)
+        self.assertTrue(view.review.isEnabled())
+        after_move = image()
+
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        for expected in (after_duplicate, after_knob, original):
+            view.undo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+        self.assertFalse(self.doc.dirty)
+        view.tabs.setCurrentWidget(view.classic)
+        for expected in (after_knob, after_duplicate, after_move):
+            view.redo.click()
+            self.app.processEvents()
+            self.assertEqual(image(), expected)
+        self.assertEqual(self.doc.ids, [0, 1, 3, 2, 4])
+        self.assertEqual(modules.item(2).text(), "SV Filter")
+
+    def test_classic_multi_selection_drop_has_one_history_entry(self):
+        view, modules = self.view, self.editor.selected_list
+        view.tabs.setCurrentWidget(view.classic)
+        modules.setCurrentRow(0)
+        modules.item(2).setSelected(True)
+        root = modules.rootIndex()
+
+        def move_ranges(event):
+            # Simulate Qt splitting one drop into two moves on the actual list model.
+            self.assertTrue(modules.model().moveRow(root, 2, root, 4))
+            self.assertTrue(modules.model().moveRow(root, 0, root, 3))
+
+        with patch.object(QListWidget, "dropEvent", side_effect=move_ranges):
+            modules.dropEvent(None)
+        self.app.processEvents()
+        self.assertEqual(self.doc.ids, [1, 3, 0, 2])
+        self.assertEqual(len(self.doc.undo), 1)
+        self.assertEqual(list(self.doc.differences()), ["Changed module order"])
+
+        def check_selection(rows):
+            self.app.processEvents()
+            self.assertEqual(sorted(modules.row(item) for item in modules.selectedItems()), rows)
+            self.assertEqual(self.doc.ids[modules.currentRow()], 0)
+            self.assertEqual(view.module.currentIndex(), modules.currentRow())
+            self.assertEqual(self.editor.current_module_index, modules.currentRow())
+
+        check_selection([2, 3])
+        view.undo.click()
+        self.assertEqual(self.doc.ids, [0, 1, 2, 3])
+        self.assertFalse(self.doc.dirty)
+        check_selection([0, 2])
+        # A different focus between actions must not overwrite the drop selection.
+        modules.setCurrentRow(3)
+        view.tabs.setCurrentWidget(view.rack)
+        view.redo.click()
+        view.tabs.setCurrentWidget(view.classic)
+        self.assertEqual(self.doc.ids, [1, 3, 0, 2])
+        check_selection([2, 3])
+        self.assertEqual(len(self.doc.undo), 1)
+        self.doc.discard()
+        self.assertEqual(self.doc.ids, [0, 1, 2, 3])
+
+    def test_classic_module_reorder_insert_delete_and_paste_remap_cables(self):
+        editor, view = self.editor, self.view
+        editor.connections.extend([
+            dict(source="2.3", destination="2.0", strength_raw=8123),
+            dict(source="2.3", destination="3.1", strength_raw=9175),
+            dict(source="2.3", destination="3.1", strength_raw=11200),
+            dict(source="2.3", destination="3.2", strength=79.81),
+        ])
+        view.tabs.setCurrentWidget(view.classic)
+        model = editor.selected_list.model()
+        root = editor.selected_list.rootIndex()
+        self.assertTrue(model.moveRow(root, 3, root, 2))
+        self.assert_cable_endpoints([("3.3", "3.0", 8123), ("3.3", "2.1", 9175),
+                                     ("3.3", "2.1", 11200), ("3.3", "2.2", 7981)])
+        self.assertEqual(editor.selected_modules[3][0], "5")
+        self.assertEqual(editor.selected_modules[2][0], "0")
+
+        editor._duplicate_module_at_index(2)
+        self.assert_cable_endpoints([("4.3", "4.0", 8123), ("4.3", "2.1", 9175),
+                                     ("4.3", "2.1", 11200), ("4.3", "2.2", 7981)])
+        editor.selected_list.clearSelection()
+        for row in (2, 3):
+            editor.selected_list.item(row).setSelected(True)
+        editor.remove_selected_module()
+        self.assert_cable_endpoints([("2.3", "2.0", 8123)])
+
+        group = {
+            "modules": [dict(mod_id=mid, config=editor._default_module_config_base(mid))
+                        for mid in ("5", "0")],
+            "connections": [dict(source="0.3", destination="1.1", strength_raw=8654),
+                            dict(source="0.3", destination="0.0", strength_raw=0)],
+        }
+        original_group = deepcopy(group)
+        editor._insert_supermodule(group, 1, True)
+        self.assert_cable_endpoints([("4.3", "4.0", 8123), ("1.3", "2.1", 8654), ("1.3", "1.0", 0)])
+        self.assertEqual(group, original_group)
+
+        editor.selected_list.clearSelection()
+        for row in (1, 2):
+            editor.selected_list.item(row).setSelected(True)
+        with patch.object(editor, "_prompt_supermodule_metadata", return_value=("Test group", "", True)), \
+             patch.object(editor, "_save_supermodules"):
+            editor.save_selected_supermodule()
+        saved = editor.supermodules[-1]
+        self.assertEqual([(wire["source"], wire["destination"], wire["strength_raw"])
+                          for wire in saved["connections"]], [("0.3", "1.1", 8654), ("0.3", "0.0", 0)])
+
+        invalid = deepcopy(saved)
+        invalid["connections"][0]["destination"] = "5.1"
+        before = deepcopy(editor.selected_modules), deepcopy(editor.connections)
+        with patch.object(QMessageBox, "warning") as warning:
+            editor._insert_supermodule(invalid, 1, True)
+        self.assertIn("outside the group", warning.call_args.args[2])
+        self.assertEqual((editor.selected_modules, editor.connections), before)
+
+    def test_routing_preset_and_delete_undo_preserve_exact_cables(self):
+        editor, view = self.editor, self.view
+        view._edit("2.3", "3.1", 9175)
+        original = [("2.3", "3.1", 9175)]
+        editor.supermodules = [{
+            "modules": [dict(mod_id=mid, config=editor._default_module_config_base(mid))
+                        for mid in ("5", "0")],
+            "connections": [dict(source="0.3", destination="1.1", strength_raw=11021)],
+        }]
+        pasted = original + [("4.3", "5.1", 11021)]
+        view._submit(self.doc.add_module("super:0", 1), "edit")
+        self.assert_cable_endpoints(pasted)
+        view.undo.click()
+        self.assert_cable_endpoints(original)
+        view.redo.click()
+        self.assert_cable_endpoints(pasted)
+        view._submit(self.doc.remove_module(3), "edit")
+        self.assert_cable_endpoints([("3.3", "4.1", 11021)])
+        view.undo.click()
+        self.assert_cable_endpoints(pasted)
+        view.redo.click()
+        self.assert_cable_endpoints([("3.3", "4.1", 11021)])
+
+    def test_export_resolves_endpoints_independently_of_raw_gain(self):
+        patch = self.editor._build_patch_dict()
+        wire = dict(source="2.3", destination="3.1", source_raw=0, strength_raw=9175)
+        patch["connections"] = [wire]
+        patch["meta"]["n_connections"] = 1
+        encode = PatchEncoder().encode
+        parsed = PatchBinary().parse_data(encode(patch))["connections"][0]
+        self.assertEqual((parsed["source"], parsed["destination"], parsed["strength_raw"]),
+                         ("2.3", "3.1", 9175))
+        wire.pop("destination")
+        wire.update(dest_raw=3, dest_block_raw=1)
+        parsed = PatchBinary().parse_data(encode(patch))["connections"][0]
+        self.assertEqual(parsed["destination"], "3.1")
+        wire.pop("dest_block_raw")
+        with self.assertRaisesRegex(ValueError, "destination endpoint"):
+            encode(patch)
+
+    def adjust_classic_gain(self, *, module=3, row=0, db=None, button="Apply"):
+        view = self.view
+        view.tabs.setCurrentWidget(view.classic)
+        self.editor.selected_list.setCurrentRow(module)
+        group = next(g for g in self.editor.findChildren(QGroupBox)
+                     if g.title() == "Module Connections" and not g.isHidden())
+        group.findChild(QListWidget).setCurrentRow(row)
+        initial = []
+
+        def close_dialog():
+            dialog = QApplication.activeModalWidget()
+            spin = dialog.findChild(QDoubleSpinBox)
+            if spin is not None:
+                initial.append(spin.value())
+                if db is not None:
+                    spin.setValue(db)
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == button).click()
+
+        QTimer.singleShot(0, close_dialog)
+        next(b for b in group.findChildren(QPushButton)
+             if b.text() == "Adjust Connection Strength").click()
+        self.app.processEvents()
+        self.assertEqual(len(initial), 1)
+        return initial[0]
+
+    def test_classic_gain_untouched_apply_and_cancel(self):
+        encoder = PatchEncoder()
+        view = self.view
+        for raw, db in ((0, -100), (9175, -8.25), (10000, 0), (11200, 12)):
+            with self.subTest(raw=raw):
+                view._edit("2.3", "3.1", raw)
+                self.doc.mark_synced()
+                view._mode()
+                self.assertTrue(view.live_check.isEnabled())
+                history = self.doc.undo.copy()
+                before = encoder.encode(self.editor._build_patch_dict())
+
+                self.assertEqual(self.adjust_classic_gain(), db)
+                self.assertEqual(self.adjust_classic_gain(db=-17.53, button="Cancel"), db)
+
+                self.assertEqual(encoder.encode(self.editor._build_patch_dict()), before)
+                self.assertEqual(self.doc.undo, history)
+                self.assertFalse(self.doc.dirty)
+                self.assertTrue(view.live_check.isEnabled())
+
+    def test_classic_gain_edit_preserves_history_and_matches_shared_control(self):
+        view = self.view
+        encoder = PatchEncoder()
+        view._edit("2.3", "3.1", 9175)
+        before_knob = encoder.encode(self.editor._build_patch_dict())
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        self.assertEqual(self.doc.values[None, "3.1"], 18345)
+        after_knob = encoder.encode(self.editor._build_patch_dict())
+
+        self.adjust_classic_gain(module=2, db=11.12)
+        self.assertEqual(self.editor.selected_list.currentRow(), 2)
+        classic = encoder.encode(self.editor._build_patch_dict())
+        self.assertEqual(PatchBinary().parse_data(classic)["connections"][0]["strength_raw"], 11112)
+        self.assertEqual(len(self.doc.undo), 3)
+        self.assertTrue(self.doc.dirty)
+        self.assertFalse(view.live_check.isEnabled())
+
+        working = deepcopy(view._classic_data())
+        view.tabs.setCurrentWidget(view.rack)
+        self.app.processEvents()
+        self.assertEqual(view._classic_data(), working)
+        view.undo.click()
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), after_knob)
+        view.undo.click()
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), before_knob)
+        view.redo.click()
+        view.redo.click()
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), classic)
+        view.undo.click()
+        view.tabs.setCurrentWidget(view.routing)
+        view.strength.spin.setValue(11.12)
+        self.assertEqual(encoder.encode(self.editor._build_patch_dict()), classic)
+
+    def test_classic_unrouted_parameter_preserves_rack_history(self):
+        # The stored knob is still editable in Classic without a usable routing jack.
+        config = self.editor.selected_modules[3][1]
+        config["blocks"] = deepcopy(config["blocks"])
+        config["blocks"]["resonance"]["type"] = "unknown"
+        config["parameters"]["resonance"] = 9175 / 65535
+        self.doc.reset()
+        self.view._modules_changed(3)
+        self.assertNotIn((None, "3.2"), self.doc.values)
+        encoder = PatchEncoder()
+        images = [encoder.encode(self.editor._build_patch_dict())]
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        images.append(encoder.encode(self.editor._build_patch_dict()))
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        self.view.tabs.setCurrentWidget(self.view.classic)
+        self.editor.selected_list.setCurrentRow(3)
+        controls = self.editor.param_controls["3_resonance"]
+        for step, (control, value) in enumerate((("slider", 61), ("spinbox", .32123)), 1):
+            controls[control].setValue(value)
+            self.app.processEvents()
+            self.assertIs(self.editor.param_controls["3_resonance"], controls)
+            self.assertEqual(self.doc.undo[:-step], history)
+            self.assertTrue(any("resonance" in line for line in self.doc.differences()))
+            images.append(encoder.encode(self.editor._build_patch_dict()))
+        self.assertEqual(len(set(map(bytes, images))), 4)
+        self.view.tabs.setCurrentWidget(self.view.rack)
+        for expected in reversed(images[:-1]):
+            self.view.undo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), expected)
+        self.assertFalse(self.doc.dirty)
+        self.assertTrue(self.view.live_check.isEnabled())
+        for expected in images[1:]:
+            self.view.redo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), expected)
+
+    def test_classic_row_gain_preserves_rack_history(self):
+        wires = [dict(source="2.3", destination="3.1", strength=91.75),
+                 dict(source="2.3", destination="3.1", strength_raw=7500),
+                 dict(source="2.3", destination="3.99", strength_raw=8601)]
+        self.editor.connections.extend(deepcopy(wires))
+        self.doc.reset()
+        encoder = PatchEncoder()
+        images = [encoder.encode(self.editor._build_patch_dict())]
+        rack = self.open_rack()
+        knob = rack.mapFromScene(rack.knobs["3.1"].pos())
+        self.drag(rack, knob, knob - QPoint(0, 15))
+        images.append(encoder.encode(self.editor._build_patch_dict()))
+        history = self.doc.undo.copy()
+        self.assertEqual(len(history), 1)
+        self.adjust_classic_gain(row=0, db=-5.34)
+        self.assertEqual(self.doc.undo[:-1], history)
+        self.assertEqual(self.doc.values["2.3", "3.1"], 7500)
+        self.assertTrue(any("-8.25 dB" in line and "-5.34 dB" in line for line in self.doc.differences()))
+        images.append(encoder.encode(self.editor._build_patch_dict()))
+        self.adjust_classic_gain(row=2, db=-14.52)
+        self.assertEqual(self.doc.undo[:-2], history)
+        images.append(encoder.encode(self.editor._build_patch_dict()))
+        parsed = PatchBinary().parse_data(images[-1])
+        self.assertEqual([w["strength_raw"] for w in parsed["connections"]], [9466, 7500, 8548])
+        self.view.tabs.setCurrentWidget(self.view.rack)
+        for expected in reversed(images[:-1]):
+            self.view.undo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), expected)
+        self.assertFalse(self.doc.dirty)
+        self.assertEqual(self.editor.connections, wires)
+        self.assertTrue(self.view.live_check.isEnabled())
+        for expected in images[1:]:
+            self.view.redo.click()
+            self.assertEqual(encoder.encode(self.editor._build_patch_dict()), expected)
+        self.doc.discard()
+        self.adjust_classic_gain(row=0, db=-5.34)
+        self.assertTrue(self.doc.dirty)
+        self.assertFalse(self.view.live_check.isEnabled())
+
+    def test_classic_gain_handles_legacy_wire_and_explicit_rows(self):
+        view = self.view
+        legacy = dict(source="2.3", destination="3.1", strength=82.37)
+        self.editor.connections.append(legacy)
+        self.doc.reset()
+        self.assertEqual(self.adjust_classic_gain(), -17.63)
+        self.assertNotIn("strength_raw", legacy)
+        self.adjust_classic_gain(db=-7.89)
+        encoder = PatchEncoder()
+        wire = PatchBinary().parse_data(encoder.encode(self.editor._build_patch_dict()))["connections"][0]
+        self.assertEqual((wire["source"], wire["destination"], wire["strength_raw"]),
+                         ("2.3", "3.1", 9211))
+        view.undo.click()
+        self.assertEqual(legacy["strength_raw"], 8237)
+
+        self.editor.connections.extend([
+            dict(legacy, strength=75, strength_raw=7500),
+            dict(source="2.3", destination="3.99", strength=86),
+        ])
+        view.classic_changed()
+        self.app.processEvents()
+        self.assertFalse(self.doc.compatible("2.3", "3.1"))
+        self.assertEqual(self.doc.values["2.3", "3.99"], 8600)
+        self.assertIsNone(self.editor.device_state)
+        self.assertEqual(self.adjust_classic_gain(row=0, db=-5.34), -17.63)
+        self.assertEqual(self.adjust_classic_gain(row=2, db=-14.52), -14)
+        wires = PatchBinary().parse_data(encoder.encode(self.editor._build_patch_dict()))["connections"]
+        self.assertEqual([w["strength_raw"] for w in wires], [9466, 7500, 8548])
+        self.assertEqual(wires[2]["destination"], "3.99")
 
     def test_tracker_audio_and_matrix_filter(self):
         view = self.view
@@ -1298,11 +2634,19 @@ class TestRoutingEditor(unittest.TestCase):
         self.assertFalse(self.view.live_check.isEnabled())
 
     def test_builder_changes_invalidate_live_and_old_undo(self):
+        self.view._edit(None, "3.1", 18345)
+        self.view._edit(None, "3.1", 20000)
+        self.view.undo.click()
+        self.assertTrue(self.doc.undo)
+        self.assertTrue(self.doc.redo)
         self.editor.routing_editor.tabs.setCurrentIndex(0)
         self.editor.selected_modules[2][1]["position"] = [15]
         self.editor.routing_editor.tabs.setCurrentWidget(self.editor.routing_editor.rack)
         self.assertIs(self.view, self.editor.routing_editor)
         self.assertFalse(self.doc.undo)
+        self.assertFalse(self.doc.redo)
+        self.assertFalse(self.doc.dirty)
+        self.assertIsNone(self.editor.device_state)
         self.assertFalse(self.editor.routing_editor.live_check.isEnabled())
 
     def test_legacy_sequencer_uses_saved_output_numbers(self):
@@ -1315,6 +2659,15 @@ class TestRoutingEditor(unittest.TestCase):
         doc = self.editor.routing_editor.doc
         self.assertEqual(doc.points["4.34"].name, "out_track_1")
         self.assertTrue(doc.compatible("4.34", "3.1"))
+        self.view._modules_changed(4)
+        self.view.tabs.setCurrentWidget(self.view.classic)
+        self.editor.selected_list.setCurrentRow(4)
+        self.click_classic_remove_cable()
+        self.assertNotIn("4.34", doc.outputs)
+        self.assertEqual(doc.points["4.36"].name, "out_track_1")
+        self.view.undo.click()
+        self.assertTrue(doc.compatible("4.34", "3.1"))
+        self.assertEqual(self.editor.connections, [dict(source="4.34", destination="3.1", strength=100)])
 
     def wait_transfer(self):
         for _ in range(100):
@@ -1361,6 +2714,76 @@ class TestRoutingEditor(unittest.TestCase):
             self.assertTrue(self.view.live_check.isChecked())
             self.assertEqual(self.editor.connections[0]["strength_raw"], 8250)
 
+    def test_live_write_timeout_requires_fresh_read_without_replay(self):
+        self.arm()
+        self.view.live = replace(self.live, features=zoib_live.CHECKED_SET)
+        sdk = Mock()
+        device_values = []
+
+        def lost_reply(handle, address, value, *guards):
+            device_values.append(value)
+            return zoib.TIMEOUT
+
+        sdk.zoib_patch_checked_set.side_effect = lost_reply
+        check = Mock(side_effect=RuntimeError("timeout"))
+        with patch.object(zoib, "_patch_session", return_value=nullcontext((sdk, object(), check))):
+            self.view._edit(None, "3.1", 1024)
+            self.wait_transfer()
+            self.view._retry_readback()
+            self.wait_transfer()
+        self.assertEqual(device_values, [1024])
+        sdk.zoib_patch_set_at.assert_not_called()
+        self.assertEqual(self.doc.values[None, "3.1"], 12345)
+        self.assertFalse(self.doc.undo)
+        self.assertIsNone(self.view.pending)
+        self.assertIsNone(self.view.live)
+        self.assertIsNone(self.editor.device_state)
+        self.assertFalse(self.view.live_check.isEnabled())
+        self.assertFalse(self.view.readback.isActive())
+        self.assertIn("timeout", self.editor.statusBar().currentMessage())
+
+    def test_disconnect_during_native_readback_blocks_export_and_send(self):
+        self.editor.show()
+        self.arm()
+        change = self.doc.add_module("5", 2, live=True)
+        updated = replace(self.live, state=(4, 124, 568))
+
+        def late_read(connection, cancelled, *, live):
+            cancelled.wait(1)
+            return zoib_live.ModuleResult(live, self.data)
+
+        with patch.object(zoib_live, "edit_module", return_value=zoib_live.ModuleResult(updated, None)) as edit, \
+             patch.object(zoib_live, "refresh_modules", side_effect=late_read) as read:
+            self.view._submit(change, "edit")
+            self.wait_transfer()
+            self.assertTrue(self.view.readback.isActive())
+            self.view._retry_readback()
+            self.assertTrue(self.view.busy)
+            self.midi._disconnect()
+            self.app.processEvents()
+            self.view._retry_readback()
+            edit.assert_called_once()
+            read.assert_called_once()
+        self.assertIsNone(self.editor.device_state)
+        self.assertIsNone(self.view.live)
+        self.assertFalse(self.view.busy)
+        self.assertFalse(self.view.readback.isActive())
+        self.assertTrue(self.view.awaiting_grid)
+        self.assertFalse(self.editor.export_btn.isEnabled())
+        self.assertFalse(self.editor.send_to_zoia.isEnabled())
+        self.assertFalse(self.view.live_check.isEnabled())
+        self.assertIn("Read From ZOIA", self.view.mode.text())
+
+        # Available ports alone cannot complete the provisional document.
+        self.midi.connection = Mock(input=object(), output=object(), clock_running=False, clock_error=None)
+        self.window.send_patch_to_zoia = Mock()
+        with patch.object(self.editor, "_build_patch_dict", return_value=self.data) as build, \
+             patch("zoia_lib.interface.ZOIALibrarian_editor.QInputDialog.getText", return_value=("", False)):
+            self.editor.export_patch()
+            self.editor._send_to_zoia()
+            build.assert_not_called()
+        self.window.send_patch_to_zoia.assert_not_called()
+
     def test_worker_commits_only_acknowledged_edits(self):
         self.arm()
         with patch.object(zoib_live, "apply", return_value=self.live) as apply:
@@ -1381,6 +2804,46 @@ class TestRoutingEditor(unittest.TestCase):
         self.assertFalse(self.view.live_check.isChecked())
         self.assertFalse(self.view.live_check.isEnabled())
         self.assertIn("revision changed", self.editor.statusBar().currentMessage())
+
+    def test_old_worker_completion_after_reconnect_ignores_new_editor(self):
+        self.arm()
+        stale = replace(self.live, state=(4, 124, 568))
+
+        def late_reply(connection, cancelled, **kwargs):
+            cancelled.wait(1)
+            return stale
+
+        # Disconnect joins the thread, but its finished signal is still queued.
+        with patch.object(zoib_live, "apply", side_effect=late_reply):
+            self.view._edit(None, "3.1", 1024)
+            old = self.midi.transfer
+            self.midi._disconnect()
+            self.assertIs(old.live_result, stale)
+
+        self.midi.connection = Mock(input=object(), output=object(), clock_running=False, clock_error=None)
+        self.midi.connection.receive.return_value = iter(())
+        fresh = replace(self.live, state=(7, 201, 900))
+        data = dict(self.data, zoib_state=fresh.state, zoib_connection_id=self.midi.connection_id)
+        editor = PatchBuilderEditor(window=self.window, patch_dict=data, from_device=True)
+        self.addCleanup(editor.close)
+        view = editor.routing_editor
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+             patch.object(zoib_live, "begin", return_value=fresh), \
+             patch.object(editor, "editor_transfer_finished", wraps=editor.editor_transfer_finished) as finish:
+            view.live_check.click()
+            current = self.midi.transfer
+            self.assertTrue(view.busy)
+            self.assertTrue(current.wait(2000))
+            self.app.processEvents()
+            finish.assert_called_once_with(current)
+        self.assertIsNone(self.midi.transfer)
+        self.assertIsNone(self.midi.transfer_origin)
+        self.assertFalse(view.busy)
+        self.assertIs(view.live, fresh)
+        self.assertEqual(editor.device_state, fresh.state)
+        self.assertEqual(view.doc.values[None, "3.1"], 12345)
+        self.assertFalse(view.doc.dirty)
+        self.assertFalse(view.undo.isEnabled())
 
     def test_disconnect_cancels_live_without_local_commit(self):
         self.arm()

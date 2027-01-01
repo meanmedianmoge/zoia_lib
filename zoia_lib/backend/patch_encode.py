@@ -3,6 +3,7 @@ import math
 import struct
 
 from zoia_lib.backend.patch import Patch
+from zoia_lib.backend.patch_connections import connection_endpoints
 from zoia_lib.backend.utilities import meipass
 from zoia_lib.common import errors
 
@@ -164,21 +165,9 @@ class PatchEncoder(Patch):
         for connection in pch["connections"]:
             connection_array = bytearray()
 
-            if "strength_raw" in connection:
-                source_module = connection.get("source_raw", 0)
-                source_block = connection.get("source_block_raw", 0)
-                dest_module = connection.get("dest_raw", 0)
-                dest_block = connection.get("dest_block_raw", 0)
-                strength_value = connection.get("strength_raw", 0)
-            else:
-                source_values = connection["source"].split(".")
-                dest_values = connection["destination"].split(".")
-
-                source_module = int(source_values[0])
-                source_block = int(source_values[1])
-                dest_module = int(dest_values[0])
-                dest_block = int(dest_values[1])
-                strength_value = int(round(connection["strength"] * 100, 0))
+            (source_module, source_block), (dest_module, dest_block) = connection_endpoints(connection)
+            strength_value = (connection["strength_raw"] if "strength_raw" in connection
+                              else round(connection["strength"] * 100))
 
             source_module_number_array = self.encode_value(int(source_module), 4)
             source_output_number_array = self.encode_value(int(source_block), 4)

@@ -2,6 +2,7 @@
 import json
 
 from zoia_lib.backend.patch_binary import ZOIB_MODULE_ID
+from zoia_lib.backend.patch_connections import remap_connections
 from zoia_lib.backend.utilities import meipass
 
 
@@ -135,11 +136,6 @@ def new_custom_module(fid, entry, layout, override=None):
     return _configure(module, layout, options)
 
 
-def change_option(module, layout, option, value, index, connections):
-    """Stage the entire edit before committing any cable or module changes."""
-    return change_options(module, layout, {option: value}, index, connections)
-
-
 def change_options(module, layout, changes, index, connections):
     """Resolve conditional jacks once, using the final combination of options."""
     options = list(module["options_binary"])
@@ -163,17 +159,15 @@ def remap_custom_connections(module, updated, layout, index, connections):
 
     old = [b["position"] for b in module["blocks"].values()]
     new = [b["position"] for b in updated["blocks"].values()]
-    wires = []
-    for original in connections:
-        wire = original.copy()
-        for endpoint, raw in (("source", "source_block_raw"), ("destination", "dest_block_raw")):
-            number, jack = map(int, wire[endpoint].split("."))
-            if number != index or jack in new:
-                continue
-            matches = [j for j in new if identity(j) == identity(jack)]
-            if len(matches) != 1 or sum(identity(j) == identity(jack) for j in old) != 1:
-                raise ValueError(f"Disconnect {identity(jack)[0]} before removing this patch point.")
-            wire[endpoint] = f"{index}.{matches[0]}"
-            wire[raw] = matches[0]
-        wires.append(wire)
-    return updated, wires
+
+    def translate(module_index, jack):
+        if module_index != index or jack in new:
+            return module_index, jack
+        if not 0 <= jack < len(layout["jacks"]):
+            raise ValueError(f"Disconnect jack {jack} before changing this option.")
+        matches = [j for j in new if identity(j) == identity(jack)]
+        if len(matches) != 1 or sum(identity(j) == identity(jack) for j in old) != 1:
+            raise ValueError(f"Disconnect {identity(jack)[0]} before removing this patch point.")
+        return module_index, matches[0]
+
+    return updated, remap_connections(connections, translate, preserve_unchanged=True)

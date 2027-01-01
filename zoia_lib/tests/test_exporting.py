@@ -349,8 +349,8 @@ class TestCustomModuleExport(unittest.TestCase):
         rebuilt = editor._build_patch_dict()
         self.assertEqual(PatchEncoder().encode(rebuilt, terminate_names=True), image)
         editor._init_new_patch_defaults()
-        editor._on_modules_about_to_move(None, 3, 3, None, 0)
-        editor._on_modules_moved(None, 3, 3, None, 0)
+        root = editor.selected_list.rootIndex()
+        self.assertTrue(editor.selected_list.model().moveRow(root, 3, root, 0))
         mixed = PatchEncoder().encode(editor._build_patch_dict(), terminate_names=True)
         parsed = PatchBinary().parse_data(mixed)
         self.assertEqual([m["mod_idx"] for m in parsed["modules"]], [1, 250, 250, 250, 2])
@@ -367,6 +367,7 @@ class TestDevicePatchExport(unittest.TestCase):
         device_name = patch_dict["name"]
         patch_dict["meta"]["cpu"] = 0
         editor = SimpleNamespace(
+            routing_editor=None,
             from_device=True,
             patch_dict=patch_dict,
             patch_id=None,

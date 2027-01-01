@@ -53,6 +53,14 @@ class TestSendToZoia(unittest.TestCase):
         self.sdk.zoib_patch_put.assert_not_called()
         self.assertEqual(len(list(self.directory.glob("*.bin"))), 1)
 
+    def test_timeout_keeps_backup_without_resending(self):
+        self.sdk.zoib_patch_put.side_effect = RuntimeError("timeout")
+        with self.assertRaisesRegex(zoib.PatchSendError, "timeout") as error:
+            self.send(Mock(return_value=True))
+        self.assertEqual(error.exception.backup.read_bytes(), self.original)
+        self.sdk.zoib_patch_put.assert_called_once()
+        self.assertEqual(zoib._patch_session.call_args.kwargs.get("attempts"), 1)
+
     def test_confirmed_send_preserves_a_fresh_backup_when_playback_data_changes(self):
         current = native_patch("Original", b"\x01" * 4)
         zoib._get_patch.side_effect = [self.original, current]

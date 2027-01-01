@@ -244,9 +244,10 @@ class SimpleRouting(QWidget):
     module_selected = Signal(int)
     pair_selected = Signal(object, object)
 
-    def __init__(self, doc):
+    def __init__(self, panel):
         super().__init__()
-        self.doc = doc
+        self.doc = panel.doc
+        self.editor = panel.editor
         layout = QVBoxLayout(self)
         self.canvas = Canvas()
         self.canvas.setAccessibleName("Signal diagram")
@@ -397,7 +398,7 @@ class SimpleRouting(QWidget):
                          or ("audio_in" in kinds and "cv_out" not in kinds)}
         routes = defaultdict(list)
         unresolved = 0
-        for wire in self.doc.editor.connections:
+        for wire in self.doc.connections:
             a, b = wire["source"], wire["destination"]
             if not self.doc.compatible(a, b):
                 unresolved += 1
@@ -416,7 +417,7 @@ class SimpleRouting(QWidget):
         self.links.clear()
         self.blocks.clear()
         scene.clear()
-        dark = self.doc.editor.palette().window().color().lightness() < 128
+        dark = self.editor.palette().window().color().lightness() < 128
         self.canvas.setBackgroundBrush(QColor("#292e34" if dark else "#f1f3f5"))
         colors = {"audio": QColor("#ffb148" if dark else "#be5600"),
                   "cv": QColor("#55d6cf" if dark else "#007877")}
@@ -452,7 +453,7 @@ class SimpleRouting(QWidget):
                 message = "No modulation paths"
             scene.addSimpleText(message).setBrush(colors["cv" if modulation_only else "audio"])
         for number, (col, row) in grid.items():
-            editor = self.doc.editor
+            editor = self.editor
             mid, cfg = editor.selected_modules[number]
             page = "Panel" if "panel_key" in cfg else f"P{cfg.get('page', 0) + 1}"
             block = Block(number, editor._module_display_name(mid, cfg), f"{page}   #{number}",

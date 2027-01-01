@@ -53,7 +53,7 @@ class Panel(QGraphicsRectItem):
     def __init__(self, rack, number, points):
         self.rack = rack
         self.number = number
-        editor = rack.doc.editor
+        editor = rack.editor
         mid, cfg = editor.selected_modules[number]
         self.name = editor._module_display_name(mid, cfg)
         self.kind = editor._module_type_label(mid, cfg)
@@ -272,10 +272,11 @@ class RackView(QGraphicsView):
     patched = Signal()
     adjusted = Signal(str, int)
 
-    def __init__(self, doc):
+    def __init__(self, panel):
         super().__init__()
         self.setScene(QGraphicsScene(self))
-        self.doc = doc
+        self.doc = panel.doc
+        self.editor = panel.editor
         self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.setRenderHint(QPainter.Antialiasing)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
@@ -307,7 +308,7 @@ class RackView(QGraphicsView):
         self.layout_width = 0
 
     def dark(self):
-        return self.doc.editor.palette().window().color().lightness() < 128
+        return self.editor.palette().window().color().lightness() < 128
 
     def signal_color(self, key):
         if self.doc.points[key].signal == "audio":
@@ -356,7 +357,7 @@ class RackView(QGraphicsView):
             proxy.deleteLater()
         for page in pages:
             if page < 64 and page not in self.page_proxies:
-                control = self.doc.editor.routing_editor.page_button(page, rack=True)
+                control = self.editor.routing_editor.page_button(page, rack=True)
                 proxy = self.scene().addWidget(control)
                 proxy.setFlag(proxy.GraphicsItemFlag.ItemIgnoresTransformations)
                 self.page_proxies[page] = proxy
@@ -430,7 +431,7 @@ class RackView(QGraphicsView):
         elif changed or len(self.doc.pages) != self.page_count:
             self.arrange()
         self.selected = source, target
-        pairs = {(w["source"], w["destination"]) for w in self.doc.editor.connections
+        pairs = {(w["source"], w["destination"]) for w in self.doc.connections
                  if self.doc.compatible(w["source"], w["destination"])}
         self.connected = {key for pair in pairs for key in pair}
         for pair in self.cables.keys() - pairs:
@@ -491,7 +492,7 @@ class RackView(QGraphicsView):
         panel = self._title_at(event.pos())
         if panel:
             event.accept()
-            self.doc.editor.routing_editor.module_context_menu(panel.number, event.globalPos())
+            self.editor.routing_editor.module_context_menu(panel.number, event.globalPos())
             return
         item = self._hit(event.pos())
         if not isinstance(item, Part):
@@ -500,7 +501,7 @@ class RackView(QGraphicsView):
                 for top, page in self.rails:
                     if page < 64 and top <= y < top + self.rail_height + HEIGHT:
                         event.accept()
-                        self.doc.editor.routing_editor.add_context_menu(page, event.globalPos())
+                        self.editor.routing_editor.add_context_menu(page, event.globalPos())
                         break
             return
         key = item.point.key
@@ -584,7 +585,7 @@ class RackView(QGraphicsView):
                 continue
             if page == self.moving.page or page >= 64:
                 return None
-            editor = self.doc.editor
+            editor = self.editor
             cells, _ = editor._module_positions_for_index(self.moving.number)
             occupied = editor._occupied_positions_exact(page)
             for start in (self.moving.start, *range(41 - len(cells))):
@@ -641,7 +642,7 @@ class RackView(QGraphicsView):
             self.cancel()
             if target:
                 page, start, _ = target
-                self.doc.editor._move_module_to_position(panel.number, page, start)
+                self.editor._move_module_to_position(panel.number, page, start)
             elif dest and dest is not panel and dest.page == panel.page:
                 # Reordering within a page changes the display only.
                 index = self.order.index(dest)
@@ -671,14 +672,14 @@ class RackTab(QWidget):
     def __init__(self, editor):
         super().__init__()
         self.editor = editor
-        self.view = RackView(editor.doc)
+        self.view = RackView(editor)
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         self.view.module_selected.connect(self._module_selected)
         self.cable_mode = QComboBox()
         self.cable_mode.addItems(["All cables", "Selected jacks", "Hide cables"])
         self.cable_mode.currentIndexChanged.connect(self._mode)
-        if len(editor.doc.editor.connections) > 32:
+        if len(editor.doc.connections) > 32:
             self.cable_mode.setCurrentIndex(1)
         bar.addWidget(editor.module, 1)
         bar.addWidget(self.cable_mode)

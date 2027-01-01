@@ -348,6 +348,7 @@ def _monitor_session(connection, cancelled, *, timeout_ms=500, attempts=3, ping=
 
 @contextmanager
 def _patch_session(connection, cancelled, **options):
+    """Use attempts=1 for writes. The SDK can resend a request on receive timeout."""
     with _monitor_session(connection, cancelled, **options) as (sdk, session, check):
         patch = c.c_void_p()
         try:
@@ -704,7 +705,7 @@ def send_patch(connection, cancelled, image, backup_directory, confirm, *, expec
     """Back up the current patch and send only after confirm accepts that backup."""
     _used_patch_bytes(image)
     ids = custom_function_ids(image)
-    with _patch_session(connection, cancelled) as session:
+    with _patch_session(connection, cancelled, attempts=1) as session:
         state = _patch_state(*session)
         original = _get_patch(*session)
         configuration = _snapshot_configuration(original)
