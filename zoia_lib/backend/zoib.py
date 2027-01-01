@@ -407,7 +407,7 @@ def read_metrics(connection, cancelled, query=None):
 
     with _monitor_session(connection, cancelled) as (sdk, session, check):
         if not hasattr(sdk, "zoib_metrics"):
-            raise RuntimeError("Package metrics require the ZoiB 2.6.1 desktop library.")
+            raise RuntimeError(f"Package metrics require the ZoiB {zoib_release.VERSION} desktop library.")
         pattern = query.encode("ascii") if query else None
         check(sdk.zoib_metrics(session, pattern, visit, None), "Reading package metrics")
     return rows

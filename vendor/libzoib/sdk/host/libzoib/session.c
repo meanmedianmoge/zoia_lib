@@ -68,6 +68,9 @@ static zoib_result wait_reply(zoib_session *s, unsigned service, struct reply *o
         if (rv != ZOIB_OK) {
             return rv;
         }
+        if (now < start) {
+            return ZOIB_EIO;
+        }
         uint64_t elapsed = now - start;
         if (elapsed >= s->timeout_ms) {
             break;

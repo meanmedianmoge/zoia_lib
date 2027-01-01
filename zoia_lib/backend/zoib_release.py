@@ -12,10 +12,10 @@ from zlib import adler32, crc32
 
 
 PROJECT = "https://github.com/meanmedianmoge/ZoiB"
-VERSION = "2.6.1"
+VERSION = "2.6.2"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "f3305402833ac49dd407f70429829875f7e668cb43397cbe34344fb4af4f8108"
+RELEASE_SHA256 = "3993508c2f1b8d814e59d9e5e16a9e17d33ad6116b4dc7f6e43d0cc31d082858"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,
@@ -42,9 +42,9 @@ MODULE = "modules"
 PEDAL = "pedal-only"
 SYSTEM = "system"
 PACKAGES = {
-    "ZBASE": Package("ZBase", 0xE7B56664, REQUIRED, "Module and SD services", "sdcard/zoib"),
+    "ZBASE": Package("ZBase", 0x590CB601, REQUIRED, "Module and SD services", "sdcard/zoib"),
     "MONITOR": Package("Monitor", 0x202F7A88, REQUIRED, "MIDI communication", "sdcard/zoib"),
-    "PATCHMID": Package("PatchMid", 0x00B0A644, REQUIRED, "Live editing, quick refresh and patch transfers over MIDI"),
+    "PATCHMID": Package("PatchMid", 0x2D4B2342, REQUIRED, "Live editing, quick refresh and patch transfers over MIDI"),
     "PANEL": Package("Panel", 0x79DA134B, REQUIRED, "Front panel control over MIDI · Preview"),
     "SDMIDI": Package("SdMIDI", 0x76110DEB, REQUIRED, "SD file transfers over MIDI · Preview"),
     "REPITCH": Package("Repitch", 0x5607B98E, MODULE, "Pitch shifter", "sdcard/zoib"),
@@ -57,6 +57,7 @@ PACKAGES = {
     "SLOPE": Package("Slope Filter", 0x0FF0B7B9, MODULE, "Low-pass or high-pass filter · Preview"),
     "IQ": Package("I/Q", 0x7994AF8B, MODULE, "90° phase splitter · Experimental"),
     # System experiments, pinned for identification only. Installation is manual.
+    "PLAN": Package("PLAN", 0x4D3392AE, SYSTEM, "Experimental cable mixer · Requires ZBase 2.6.2"),
     "UNITY": Package("Unity", 0xD998E30C, SYSTEM, "Experimental unity-gain mixer shortcut"),
     "POWF": Package("POWF", 0x9BAA098E, SYSTEM, "Experimental power function cache"),
     "SRAM": Package("SRAM", 0x60A1DED8, SYSTEM, "Experimental fast memory"),

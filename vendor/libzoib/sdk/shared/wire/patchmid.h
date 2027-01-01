@@ -7,6 +7,7 @@
 #ifndef ZPM_PROTOCOL_H
 #define ZPM_PROTOCOL_H
 #include "zchunk.h"
+#include "zint.h"
 #define ZPM_SERVICE 0x32
 #define ZPM_PROTO 3
 #define ZPM_DONE 0
@@ -22,6 +23,18 @@ enum op {
     METER, CHECKED_SET
 };
 #define ZPM_OBSERVE_DSP 1 /* optional request byte: append meter u16 and block cycles u32 */
+/* OBSERVE walks the same order as PARAMS before address sorting. A cable
+ * occupies four bytes in the native fingerprint even though it travels as u16. */
+#define ZPM_VALUES_SEED 2166136261u
+static inline uint32_t zpm_hash_value(uint32_t hash, uint32_t value, int cable)
+{
+    for (unsigned i = 0; i < (cable ? 4u : 2u); ++i) {
+        hash = (hash ^ (value & 255u)) * 16777619u;
+        value >>= 8;
+    }
+    return hash;
+}
+
 /* Type codes are u16le; sizes below exclude labels and optional fields. */
 #define ZPM_TYPE_SIZE 3u
 #define ZPM_OPTIONS 8u /* option bytes in node and EDIT records */

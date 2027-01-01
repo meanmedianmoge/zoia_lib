@@ -56,8 +56,8 @@ def firmware_page():
     bootloader and five required Live Editor packages. <b>Show Extras</b> opens the
     separate <b>optional</b> folder. The original ZIP stays alongside both folders.
     MIDI installs read that ZIP directly and verify it again before use.</p>
-    <p><a href="{DOCS}/packages/unity.md">UNITY</a>, <a href="{DOCS}/packages/powf.md">POWF</a> and <a href="{DOCS}/packages/sram.md">SRAM</a>
-    are experimental. For manual installation, choose <b>Show Download Folder</b> and open
+    <p><a href="{DOCS}/packages/plan.md">PLAN</a>, <a href="{DOCS}/packages/unity.md">UNITY</a>, <a href="{DOCS}/packages/powf.md">POWF</a> and <a href="{DOCS}/packages/sram.md">SRAM</a>
+    are experimental. PLAN needs ZBase 2.6.2. Test PLAN and UNITY separately. For manual installation, choose <b>Show Download Folder</b> and open
     <b>extras/</b> in the original ZIP. Read the precautions before testing.</p>
     <p><a href="{release.PROJECT}/releases/tag/{release.VERSION}">Release notes and ZIP</a>
     &nbsp; · &nbsp; <a href="{DOCS}/README.md">ZoiB manual</a>
@@ -74,8 +74,8 @@ the prepared sdcard/zoib/ folder together. Replace optional packages with v4 bui
 Keep patches, settings and assets. The 2.5.1 resident image is unchanged, so skip
 the firmware file. Reboot and click <b>Check Again</b>.</p>
 <p>Remove any standalone <b>patch.zpk</b> before rebooting. PatchMid includes live editing.</p>
-<p><b>Already running the 2.6.0 or 2.6.1 loader?</b> Use <b>Install Required…</b>
-over MIDI to update ZBase. Reboot and check the device before installing extras. See the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>.</p>
+<p><b>Already running a ZoiB 2.6.x loader?</b> Use <b>Install Required…</b>
+over MIDI to update ZBase and PatchMid. Reboot and check the device before installing extras. See the <a href="{DOCS}/packages/zbase.md#update-an-existing-zoib-installation">package update instructions</a>.</p>
 <p><b>1. First installation only. Copy two items.</b> Click <b>Show SD files</b> or open the <b>sdcard</b> folder in the extracted ZIP.
 Copy <b>{release.FIRMWARE}</b> and the entire <b>zoib</b> folder directly to the top
 level of the card. Leave the ZIP and enclosing folder on your computer. Remove any
@@ -167,7 +167,7 @@ Hold the pointer near the top or bottom edge to scroll. Right-click an empty pad
 or remove the selected module from any tab.
 In Async mode, Undo brings back its cables too. With <b>Live edits (ZoiB)</b>
 enabled, module changes go straight to the pedal and clear both undo histories.
-Start on the grid. With the ZoiB 2.6.1 PatchMid service you can browse
+Start on the grid. With the ZoiB 2.6.2 PatchMid service you can browse
 patch and page lists while editing. Return to the grid to refresh module
 defaults automatically and re-enable export. If you disconnect first,
 use <b>Read From ZOIA</b> to get a complete copy.</p>

@@ -270,7 +270,7 @@ class TestSetupPanel(unittest.TestCase):
         self.finish()
         self.assertEqual(set(self.read_info.return_value.different), set(old) - {"PATCH"})
         self.assertIn("boot.zbx", self.tab.setup_status.text())
-        self.assertNotIn("matches 2.6.1", self.tab.firmware.text())
+        self.assertNotIn("matches 2.6.2", self.tab.firmware.text())
         self.assertFalse(self.tab.install_button.isEnabled())
 
     def test_standalone_patch_requires_removal(self):
@@ -438,17 +438,18 @@ class TestSetupPanel(unittest.TestCase):
         self.assertEqual(self.tab.active_extras.text(), "—")
 
     def test_system_packages_are_identified_but_installed_manually(self):
-        self.info.packages.update(POWF=release.PACKAGES["POWF"].crc, SRAM=0, UNITY=0)
+        self.info.packages.update(POWF=release.PACKAGES["POWF"].crc, SRAM=0, UNITY=0, PLAN=release.PACKAGES["PLAN"].crc)
         self.tab._show_device_info(self.info)
         self.tab._show_setup_status("")
         self.assertIn("Ready", self.tab.setup_status.text())
         details = self.tab.active_extras.toolTip().splitlines()
         self.assertTrue(any("POWF" in line and "matches ZoiB" in line for line in details))
         self.assertTrue(any("SRAM" in line and "differs from ZoiB" in line for line in details))
+        self.assertTrue(any("PLAN" in line and "matches ZoiB" in line for line in details))
         self.assertTrue(any("UNITY" in line and "differs from ZoiB" in line for line in details))
         dialog = midi.ExtrasDialog(self.tab, self.info)
         self.addCleanup(dialog.close)
-        for name in ("POWF", "SRAM", "UNITY"):
+        for name in ("POWF", "SRAM", "UNITY", "PLAN"):
             self.assertNotIn(name, dialog.choices)
             self.assertNotIn(name, release.REQUIRED_PACKAGES)
             request = midi.zoib_packages.PackageInstall(self.info, None, extras=(name,))

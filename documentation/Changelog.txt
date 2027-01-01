@@ -1,8 +1,9 @@
 Version 2.3 (January 2027)
 
 New Features
+- Update the bundled ZoiB SDK and verified download to 2.6.2. Identify PLAN as a manual system package.
 - Add Sync LFO phase and swing controls and live editing for experimental Buffer and Head delays in ZoiB 2.6.1.
-- Install experimental Poly Pitch with Auto detection and use Transport’s optional running, start, stop and reset CV outputs with the refreshed ZoiB 2.6.1 packages.
+- Install experimental Poly Pitch with Auto detection and use Transport’s optional running, start, stop and reset CV outputs with the refreshed ZoiB 2.6.2 packages.
 - Create cables directly in Block with Connections. Click an arrow to adjust strength or disconnect an individual cable, including cables grouped under one arrow.
 - Click Edit in the Local Storage visualizer to open the selected patch in Block. Follow branches and feedback, then click a module to open Classic.
 - Copy a module from a Rack title or Pads cell and paste it across pages or views with its options, knob values and color.
@@ -18,9 +19,9 @@ New Features
 - Add and remove modules from all five tabs using the Modules menu. Undo restores removed modules and cables offline. Live module changes clear both undo histories.
 - Edit module options and colors from any view. Preview changes to pad usage and apply a group of settings offline or directly to ZoiB.
 - Live Editor reads the slot and DSP without scanning the patch on compatible PatchMid builds. Older builds default to manual refresh. Compatible builds also handle knob and gain edits in one MIDI round trip.
-- Added Metrics… in Live Editor for one-time POWF, SRAM, NAM and IR Room readings with the latest ZoiB 2.6.1 desktop library. Hover over active extras to check UNITY, POWF and SRAM versions. All three remain manual installs.
+- Added Metrics… in Live Editor for one-time POWF, SRAM, NAM and IR Room readings with the latest ZoiB 2.6.2 desktop library. Hover over active extras to check UNITY, POWF and SRAM versions. All three remain manual installs.
 - Added the Live Editor tab with MIDI port selection, an incoming MIDI monitor, and controls for starred CCs, bypass, and clock.
-- Added a Getting Started guide to Live Editor, Help and MIDI. It checks for libzoib, verifies the ZoiB 2.6.1 download or a local ZIP and prepares SD files for live editing.
+- Added a Getting Started guide to Live Editor, Help and MIDI. It checks for libzoib, verifies the ZoiB 2.6.2 download or a local ZIP and prepares SD files for live editing.
 - Desktop builds now include libzoib for live patch transfers. No separate computer-side library installation is required.
 - Live Editor checks ZoiB firmware and active packages when both MIDI ports connect. It identifies missing packages and incompatible MIDI protocols.
 - Include Panel and SdMIDI in the five required Live Editor packages. Getting Started exposes the original ZIP, SD files and optional modules separately. The MIDI installers now show the download source.
