@@ -1,4 +1,4 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.6";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.7";
 
 const LEGACY_FUNCTION_IDS = {
   15: [192], // Old Slope Filter, now I/Q.
@@ -200,6 +200,10 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
             (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
           starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
       layouts.push({ candidate, layout, blocks });
+    }
+    if (functionId === 17 && !module.panel && module.recordLength === 56 &&
+        layouts.some(({ candidate, layout }) => candidate === 15 && layout.name === "I/Q")) {
+      module.legacyIqIdOffset = module.recordOffset + 39;
     }
     // Buffer A at 100 ms and older I/Q can have identical option bytes and
     // knob counts. A cable from I/Q disambiguates them. Otherwise keep the

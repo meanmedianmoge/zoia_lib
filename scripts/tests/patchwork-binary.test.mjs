@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, insertModule } from "../../web/editor.js";
+import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, insertModule, migrateLegacyIq } from "../../web/editor.js";
 import { parsePatch } from "../../web/parser.js";
 
 const stock = JSON.parse(readFileSync(new URL("../../web/data/modules.json", import.meta.url)));
@@ -219,4 +219,52 @@ test("duplication preserves native values and earlier star owners without copyin
   assert.deepEqual(copy.starred.map(({ module, block, midiCc }) => [module, block, midiCc]),
     [[0, 1, 0], [0, 1, 9], [0, 2, 127], [1, 1, 1], [1, 1, 2], [1, 2, 3]]);
   assert.equal(nextFreeCc(Array.from({ length: 128 }, (_, midiCc) => ({ midiCc }))), null);
+});
+
+test("migrates one older I/Q record without touching Buffer, existing I/Q or a parallel cable", () => {
+  const old = customFixture(17, Array(7).fill(0), []);
+  assert.equal(parse(old).modules[0].ambiguousCustomLayout, true);
+  const placements = [
+    { optionIndices: [0, 1, 0, 0, 0, 0, 0, 17], position: 6 },
+    { optionIndices: [0, 0, 0, 0, 0, 0, 0, 15], position: 10 }
+  ];
+  let buffer = old;
+  for (const { position, optionIndices } of placements) {
+    const before = parse(buffer);
+    buffer = insertModule(buffer, before, { typeId: 250, definition: {}, page: 0, position, optionIndices, parameters: [] });
+    new DataView(buffer).setInt32(before.sections.connectionCountOffset + 8, 0, true);
+  }
+  const connections = [
+    { sourceModule: 2, sourceBlock: 1, destinationModule: 0, destinationBlock: 0, strengthRaw: 9175 },
+    { sourceModule: 0, sourceBlock: 1, destinationModule: 1, destinationBlock: 0, strengthRaw: 9501 },
+    { sourceModule: 0, sourceBlock: 1, destinationModule: 1, destinationBlock: 0, strengthRaw: 7341 },
+    { sourceModule: 0, sourceBlock: 2, destinationModule: 0, destinationBlock: 0, strengthRaw: 10234 }
+  ];
+  const wired = edit(buffer, parse(buffer), { connections, pages: ["Audio"] });
+  const original = parse(wired);
+  const expected = new Uint8Array(wired.slice(0));
+  expected[original.modules[0].recordOffset + 39] = 15;
+  const migrated = migrateLegacyIq(wired, original, 0);
+  assert.deepEqual(new Uint8Array(migrated), expected);
+  const parsed = parse(migrated);
+  assert.deepEqual(parsed.modules.map(({ type, optionIndices }) => [type, optionIndices[7]]), [
+    ["I/Q", 15], ["Buffer", 17], ["I/Q", 15]
+  ]);
+  assert.deepEqual(parsed.connections, original.connections);
+  assert.equal(parse(wired).modules[0].optionIndices[7], 17);
+  assert.throws(() => migrateLegacyIq(wired, original, 1), /match older I\/Q/);
+  assert.throws(() => migrateLegacyIq(migrated, parsed, 0), /match older I\/Q/);
+});
+
+test("allows explicit migration of an ambiguous record and rejects incompatible wiring or saved knobs", () => {
+  const buffer = customFixture(17, Array(7).fill(0), []);
+  const patch = parse(buffer);
+  assert.equal(parse(migrateLegacyIq(buffer, patch, 0)).modules[0].type, "I/Q");
+
+  const invalid = edit(buffer, patch, {
+    connections: [{ sourceModule: 0, sourceBlock: 3, destinationModule: 0, destinationBlock: 0, strengthRaw: 10000 }]
+  });
+  assert.throws(() => migrateLegacyIq(invalid, parse(invalid), 0), /match older I\/Q/);
+  const slope = customFixture(17, [0, 1, 0, 0, 0, 0, 0], [36988]);
+  assert.throws(() => migrateLegacyIq(slope, parse(slope), 0), /match older I\/Q/);
 });

@@ -35,6 +35,18 @@ export function editModuleSettings(buffer, module, { colorId, parameters }) {
   return output;
 }
 
+export function migrateLegacyIq(buffer, patch, index) {
+  const offset = patch.modules[index]?.legacyIqIdOffset;
+  if (!Number.isInteger(offset) || new Uint8Array(buffer)[offset] !== 17) {
+    throw new Error("This record and its wiring do not match older I/Q.");
+  }
+  // I/Q's input and two outputs kept their jack numbers. The function ID
+  // byte is the only field that changes, even with parallel or self cables.
+  const output = buffer.slice(0);
+  new Uint8Array(output)[offset] = 15;
+  return output;
+}
+
 export function editModuleConfigurations(buffer, patch, configurations) {
   if (!Array.isArray(configurations) || configurations.length !== patch.modules.length) throw new Error("The module configuration list is incomplete.");
   const records = patch.modules.map((module, index) => {
