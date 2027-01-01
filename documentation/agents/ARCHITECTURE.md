@@ -16,6 +16,24 @@ This guide covers patch editing, binary export and ZoiB integration. It tracks c
 | Inspect hardware interaction | [zoib_live.py](../../zoia_lib/backend/zoib_live.py), [zoib.py](../../zoia_lib/backend/zoib.py) | Incremental edits and graph verification, SDK sessions, native snapshots, backups and full sends |
 | Resolve custom modules | [zoib_layouts.py](../../zoia_lib/backend/zoib_layouts.py) | Match supported layouts to saved module data. Local matching cannot establish installed device packages |
 
+## iPadOS
+
+[The SwiftUI target](../../iPadOS/README.md) builds independently of macOS.
+PatchDecoder serializes calls through PythonPatchBridge to
+[the offline transaction](../../iPadOS/bridge/patch_editor.py). Swift PatchDraft
+stores verified images for undo and redo. Desktop RoutingDocument and Live
+remain Qt-specific. Both applications use PatchBinary, PatchEncoder, stock
+state, connection helpers and the same schema files. Embedded calls pass
+`initialize_library=False` to keep desktop storage out of the iPad sandbox.
+Offline iPad imports opt into legacy ZoiB ID matching. This never establishes
+which packages are installed on a device.
+
+Run `python3 -m unittest discover -s iPadOS/tests` from the repository root
+alongside the desktop tests after editing shared code. Update
+[the packaging list](../../iPadOS/tools/package_python.py) for new runtime
+dependencies. Run the simulator with `--parser-smoke-test --editor` and
+`--bank-smoke-test` separately to check the bundled Python imports and schemas.
+
 ## How an edit travels
 
 For a shared cable or knob control, follow `RoutingEditor._edit` → `RoutingDocument.change` → `RoutingEditor._submit`. A no-op produces no change. Structural operations supply ModuleChange or OptionChange instead.

@@ -45,9 +45,10 @@ class PatchBinary(Patch):
 
     MAX_PAGES = 64
 
-    def __init__(self):
-        """"""
-        super().__init__()
+    def __init__(self, *, initialize_library=True):
+        """Embedded callers manage their own storage outside the desktop library."""
+        if initialize_library:
+            super().__init__()
 
     def parse_data(self, byt):
         """Parses the binary data of a patch for information relating
@@ -115,6 +116,8 @@ class PatchBinary(Patch):
         curr_step = 6
         for i in range(int(data[5])):
             size = data[curr_step]
+            if not 0 < size <= len(data) - curr_step or not 0 <= data[curr_step + 6] <= size:
+                raise ValueError("Invalid module length or parameter count.")
             module_id = data[curr_step + 1]
             options_start = (curr_step + 8) * 4
             option_bytes = list(byt[options_start:options_start + 8])
@@ -246,6 +249,8 @@ class PatchBinary(Patch):
         curr_step += 1
         # Extract the page data for each page in the patch.
         pages_count_raw = int(data[curr_step])
+        if not 0 <= pages_count_raw <= (len(data) - curr_step - 2) // 4:
+            raise ValueError("Invalid page table length.")
         for k in range(pages_count_raw):
             if k < self.MAX_PAGES:
                 curr_page = self._qc_name(

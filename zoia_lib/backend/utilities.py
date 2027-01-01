@@ -303,6 +303,9 @@ def path_basename(path):
 def meipass(resource, is_ui=False):
     """Helper function for the UI to find resource files."""
 
+    if sys.platform == "ios" and resource.startswith("zoia_lib/"):
+        # Embedded Python runs outside the app's read-only PythonCode directory.
+        return str(Path(__file__).resolve().parents[2] / resource)
     if is_ui:
         resource = path_basename(resource)
         bundle_dir = getattr(

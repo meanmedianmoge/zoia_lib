@@ -15,9 +15,10 @@ class PatchEncoder(Patch):
     responsible for ZOIA patch binary re-encoding.
     """
 
-    def __init__(self):
-        """"""
-        super().__init__()
+    def __init__(self, *, initialize_library=True):
+        """Embedded callers manage their own storage outside the desktop library."""
+        if initialize_library:
+            super().__init__()
 
     def encode(self, pch, output_path=None, param_order_mode="order", *, terminate_names=False):
         """
@@ -173,7 +174,7 @@ class PatchEncoder(Patch):
             source_output_number_array = self.encode_value(int(source_block), 4)
             dest_module_number_array = self.encode_value(int(dest_module), 4)
             dest_input_number_array = self.encode_value(int(dest_block), 4)
-            connection_strength = self.encode_value(int(strength_value), 4)
+            connection_strength = struct.pack("<i", int(strength_value))
 
             connection_array.extend(source_module_number_array)
             connection_array.extend(source_output_number_array)

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+DerivedData/
+xcuserdata/
+
+# Downloaded runtime; restore with tools/setup_python.py
+Vendor/

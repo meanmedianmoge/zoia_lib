@@ -21,6 +21,8 @@ Neither the developers nor Empress Effects, Inc. are liable for any issues cause
 modification of this application. By installing the application you agree to these terms.
 
 ## How to Install
+- For iPad developers, see the [iPadOS Xcode project and build instructions](iPadOS/README.md#build-and-run-the-ipad-app).
+
 - For general users - Use the pre-bundled build; available on Mac and Windows here:
 https://github.com/meanmedianmoge/zoia_lib/releases/latest.
 

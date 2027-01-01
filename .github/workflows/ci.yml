@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main, master, '2.3' ]
+    branches: [ main, master, '2.3', ipad ]
   pull_request:
-    branches: [ main, master, '2.3' ]
+    branches: [ main, master, '2.3', ipad ]
 
 jobs:
   verify:
@@ -24,6 +24,8 @@ jobs:
         msystem: UCRT64
         path-type: inherit
         install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+    - name: Verify the iPad bridge against the shared codec
+      run: python -m unittest discover -s iPadOS/tests -v
     - name: Stage the native library
       if: runner.os != 'Windows'
       run: python tools/make_distro.py

@@ -37,8 +37,9 @@ def matches_saved_jacks(module, blocks):
     return True
 
 
-def resolve_offline_jacks(modules):
+def resolve_offline_jacks(modules, *, include_legacy=False):
     """Enrich the editor's file copy without claiming a package is installed."""
+    legacy = {15: (192,), 16: (193,), 17: (192, 15)} if include_legacy else {}
     definitions = _definitions()
     for module in modules:
         if (module.get("mod_idx") != ZOIB_MODULE_ID or module.get("zoib_placeholder")
@@ -46,17 +47,34 @@ def resolve_offline_jacks(modules):
                 or module.get("version") != 0):
             continue
         fid = module["function_id"]
-        layout = definitions.get(str(fid))
         options = module["options_binary"]
-        if not layout or len(options) != 8 or options[7] != fid:
+        if len(options) != 8 or options[7] != fid or (include_legacy and module.get("saved_data")):
             continue
-        specs = layout["options"]
-        if any(options[len(specs):7]) or any(
-                not 0 <= options[i] < len(values) for i, (_, values) in enumerate(specs)):
-            continue
-        blocks = active_blocks(layout, options)
-        if matches_saved_jacks(module, blocks):
-            module.update(type=layout["name"], blocks=blocks, zoib_jacks=True, zoib_options=specs)
+        # Patchwork's legacy packages reused IDs. Match every candidate before
+        # assigning labels, keeping the saved header and raw knobs untouched.
+        matches = []
+        for candidate in (fid, *legacy.get(fid, ())):
+            layout = definitions.get(str(candidate))
+            if not layout:
+                continue
+            if fid == 16 and candidate == 193 and options[5] >= 3:
+                continue  # Auto was introduced after Poly Pitch moved to 193.
+            specs = layout["options"]
+            if any(options[len(specs):7]) or any(
+                    not 0 <= options[i] < len(values) for i, (_, values) in enumerate(specs)):
+                continue
+            blocks = active_blocks(layout, options)
+            if matches_saved_jacks(module, blocks):
+                matches.append((layout, blocks))
+        if len(matches) == 1:
+            layout, blocks = matches[0]
+            module.update(type=layout["name"], blocks=blocks, zoib_jacks=True,
+                          zoib_options=layout["options"])
+        elif matches:
+            names = " or ".join(layout["name"] for layout, _ in matches)
+            module["type"] = f"ZoiB #{fid} · {names}"
+            module["position"] = list(range(module["position"][0],
+                                            module["position"][0] + max(len(b) for _, b in matches)))
 
 
 def matching_layouts(catalog, modules):
