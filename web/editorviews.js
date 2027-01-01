@@ -1,5 +1,5 @@
-import { COLORS } from "./parser.js?v=0.19.7";
-import { blockPositions } from "./moduleconfig.js?v=0.19.7";
+import { COLORS } from "./parser.js?v=0.19.8";
+import { blockPositions } from "./moduleconfig.js?v=0.19.8";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);

@@ -35,18 +35,6 @@ export function editModuleSettings(buffer, module, { colorId, parameters }) {
   return output;
 }
 
-export function migrateLegacyIq(buffer, patch, index) {
-  const offset = patch.modules[index]?.legacyIqIdOffset;
-  if (!Number.isInteger(offset) || new Uint8Array(buffer)[offset] !== 17) {
-    throw new Error("This record and its wiring do not match older I/Q.");
-  }
-  // I/Q's input and two outputs kept their jack numbers. The function ID
-  // byte is the only field that changes, even with parallel or self cables.
-  const output = buffer.slice(0);
-  new Uint8Array(output)[offset] = 15;
-  return output;
-}
-
 export function editModuleConfigurations(buffer, patch, configurations) {
   if (!Array.isArray(configurations) || configurations.length !== patch.modules.length) throw new Error("The module configuration list is incomplete.");
   const records = patch.modules.map((module, index) => {
@@ -132,7 +120,7 @@ export function nextFreeCc(starred) {
 export function duplicateModule(buffer, patch, index, placement, parse) {
   const source = patch.modules[index];
   if (!source || source.panel) throw new Error("Choose a module on an editable page.");
-  if (source.nameOffset === null || source.ambiguousCustomLayout || (source.typeId === 250 && !source.customLayout)) {
+  if (source.nameOffset === null || (source.typeId === 250 && !source.customLayout)) {
     throw new Error("This module needs a known layout before it can be duplicated.");
   }
   const record = buffer.slice(source.recordOffset, source.recordOffset + source.recordLength);

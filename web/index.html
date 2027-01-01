@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#e8ebef">
     <meta name="description" content="Open, edit, and organize Empress Effects ZOIA patches in your browser.">
     <title>ZOIA Patchwork</title>
-    <link rel="stylesheet" href="styles.css?v=0.19.7">
+    <link rel="stylesheet" href="styles.css?v=0.19.8">
   </head>
   <body>
     <header class="topbar">
@@ -274,7 +274,6 @@
         </div>
         <p class="editor-custom-notice" id="editor-custom-notice" hidden>Offline layouts are available for supported ZoiB 2.6.2 modules. Load custom patches with the matching ZoiB packages.</p>
         <p class="editor-custom-notice" id="editor-legacy-notice" hidden>This patch uses older ZoiB function IDs. Patchwork keeps the saved IDs on export. Use packages that match the patch, or recreate the affected modules and wiring for the new build.</p>
-        <p class="editor-custom-notice" id="editor-ambiguous-notice" hidden>Function ID 17 can represent Buffer or older I/Q. If you know the module is I/Q, select it in Classic and choose Mark as I/Q.</p>
         <div class="editor-workbench" id="editor-classic">
           <aside class="editor-pane editor-catalog-pane">
             <div class="editor-pane-head"><h3>Module catalog</h3></div>
@@ -303,7 +302,6 @@
                 <label><span>Page</span><input id="full-editor-page" type="number" min="1" max="64"></label>
                 <label><span>Grid position</span><input id="full-editor-position" type="number" min="1" max="40"></label>
               </div>
-              <button class="button secondary" id="full-editor-iq" type="button" hidden>Mark as I/Q…</button>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Module options</span><span id="full-editor-option-count"></span><button type="button" class="button secondary" id="full-editor-reset">Reset defaults</button></div><div class="insert-option-list full-editor-options" id="full-editor-options"></div></section>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Saved parameters</span><span id="full-editor-parameter-count"></span></div><div class="module-parameter-editor" id="full-editor-parameters"></div></section>
               <section class="editor-detail-section"><div class="parameter-title"><span class="section-label">Connections</span><span id="full-editor-route-count"></span></div><div class="full-route-builder"><select id="full-route-direction" aria-label="Route direction"><option value="out">This module →</option><option value="in">→ This module</option></select><select id="full-route-other" aria-label="Other module"></select><select id="full-route-source-block" aria-label="Source jack"></select><select id="full-route-destination-block" aria-label="Destination jack"></select><input id="full-route-strength" type="number" min="-200" max="200" step="0.01" value="100" aria-label="Strength percent"><button class="button secondary" id="full-add-route" type="button">Add</button></div><div class="full-route-list" id="full-editor-routes"></div></section>
@@ -311,15 +309,6 @@
           </section>
         </div>
         <section class="editor-view" id="editor-alternate" hidden></section>
-        <dialog class="edit-review" id="editor-iq-dialog" aria-labelledby="editor-iq-title">
-          <form id="editor-iq-form">
-            <h2 id="editor-iq-title">Migrate older I/Q</h2>
-            <p id="editor-iq-target"></p>
-            <p>Confirm this is I/Q in the original patch or a backup. This changes its function ID from 17 to 15 and keeps its wiring.</p>
-            <button class="button secondary" id="editor-iq-cancel" type="button" autofocus>Cancel</button>
-            <button class="button primary" type="submit">Migrate to ID 15</button>
-          </form>
-        </dialog>
         <dialog class="edit-review" id="editor-review-dialog">
           <form method="dialog">
             <h2>Review changes</h2>
@@ -498,9 +487,9 @@
     </dialog>
 
     <footer class="app-status">
-      <span>Patchwork v0.19.7 · Browser companion to ZOIA Librarian</span>
+      <span>Patchwork v0.19.8 · Browser companion to ZOIA Librarian</span>
       <span>Not affiliated with Empress Effects. <a class="github-link" href="https://github.com/meanmedianmoge/zoia_lib" target="_blank" rel="noreferrer">Source ↗</a></span>
     </footer>
-    <script type="module" src="app.js?v=0.19.7"></script>
+    <script type="module" src="app.js?v=0.19.8"></script>
   </body>
 </html>

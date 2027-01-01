@@ -1,9 +1,9 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.7";
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.8";
 
 const LEGACY_FUNCTION_IDS = {
   15: [192], // Old Slope Filter, now I/Q.
   16: [193], // Old experimental Poly Pitch, now Sync Gate.
-  17: [192, 15] // Slope Filter and I/Q used this ID before Buffer.
+  17: [192] // Slope Filter records have knobs, while Buffer has none.
 };
 
 export const COLORS = {
@@ -200,17 +200,6 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
             (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
           starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
       layouts.push({ candidate, layout, blocks });
-    }
-    if (functionId === 17 && !module.panel && module.recordLength === 56 &&
-        layouts.some(({ candidate, layout }) => candidate === 15 && layout.name === "I/Q")) {
-      module.legacyIqIdOffset = module.recordOffset + 39;
-    }
-    // Buffer A at 100 ms and older I/Q can have identical option bytes and
-    // knob counts. A cable from I/Q disambiguates them. Otherwise keep the
-    // raw module editable without guessing a layout.
-    if (layouts.length > 1) {
-      module.ambiguousCustomLayout = true;
-      module.footprint = Math.max(...layouts.map(({ blocks }) => blocks.length));
     }
     if (layouts.length !== 1) continue;
     const [{ candidate, layout, blocks }] = layouts;

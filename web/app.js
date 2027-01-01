@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.7";
-import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule, migrateLegacyIq } from "./editor.js?v=0.19.7";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.7";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.7";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.7";
-import { createZip, readZip } from "./zip.js?v=0.19.7";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.8";
+import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.8";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.8";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.8";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.8";
+import { createZip, readZip } from "./zip.js?v=0.19.8";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.7";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.8";
 
-const ASSET_VERSION = "0.19.7";
+const ASSET_VERSION = "0.19.8";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -711,7 +711,7 @@ function editorModel() {
       : defaultParameterRaw(editorDefinition(module), blocks);
     const parameters = { ...setting.parameterValues };
     blocks.filter((block) => block.isParam).forEach((block, i) => { parameters[block.name] ??= defaults[i]; });
-    return { id: fullEditorDraft.moduleIds[index], functionId: module.typeId === 250 ? setting.optionIndices[7] : null, name: fullEditorDraft.names[index] || module.type, type: module.type, panel: module.panel, blocks, parameters,
+    return { id: fullEditorDraft.moduleIds[index], name: fullEditorDraft.names[index] || module.type, type: module.type, panel: module.panel, blocks, parameters,
       footprint: editorFootprint(module, blocks), ...fullEditorDraft.layouts[index], colorId: setting.colorId,
       configuration: setting.optionIndices };
   });
@@ -801,7 +801,6 @@ function renderEditor() {
   $("#full-editor-module-count").textContent = `${model.modules.length} modules`;
   $("#editor-custom-notice").hidden = !currentPatch.modules.some((module) => module.typeId === 250);
   $("#editor-legacy-notice").hidden = !currentPatch.modules.some((module) => module.legacyFunctionId);
-  $("#editor-ambiguous-notice").hidden = !currentPatch.modules.some((module) => module.ambiguousCustomLayout);
   document.querySelectorAll("[data-editor-view]").forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.editorView === editorView.view)));
   const classic = editorView.view === "classic";
   $("#editor-classic").hidden = !classic;
@@ -1023,33 +1022,6 @@ function resetEditorModule() {
   editorChange(() => stageModuleOptions(index, updated, true), "Module defaults restored.");
 }
 
-function openIqMigration() {
-  const module = currentPatch.modules[fullEditorSelected];
-  if (!Number.isInteger(module?.legacyIqIdOffset)) return;
-  const name = fullEditorDraft.names[fullEditorSelected] || module.type;
-  $("#editor-iq-target").textContent = `Module ${fullEditorSelected + 1} · ${name}`;
-  $("#editor-iq-dialog").showModal();
-}
-
-function applyIqMigration(event) {
-  event.preventDefault();
-  const index = fullEditorSelected;
-  const dialog = $("#editor-iq-dialog");
-  dialog.close();
-  editorChange(() => {
-    const buffer = materializeFullEditorDraft();
-    const candidate = parsePatch(buffer, moduleIndex);
-    const migrated = migrateLegacyIq(buffer, candidate, index);
-    const patch = parsePatch(migrated, moduleIndex);
-    if (patch.modules[index]?.type !== "I/Q" || patch.modules[index]?.optionIndices[7] !== 15) {
-      throw new Error("The migrated module could not be verified as I/Q.");
-    }
-    currentBuffer = migrated;
-    currentPatch = patch;
-    fullEditorDraft = createFullEditorDraft(fullEditorDraft.moduleIds);
-  }, "I/Q migrated to ID 15. Wiring preserved.");
-}
-
 function renderFullInspector() {
   const module = currentPatch.modules[fullEditorSelected];
   $("#full-editor-empty").hidden = Boolean(module);
@@ -1057,7 +1029,6 @@ function renderFullInspector() {
   $("#full-editor-module-title").textContent = module ? `${module.number + 1} · ${module.type}` : "Select a module";
   if (!module) return;
 
-  $("#full-editor-iq").hidden = !Number.isInteger(module.legacyIqIdOffset);
   const setting = fullEditorDraft.settings[fullEditorSelected];
   const layout = fullEditorDraft.layouts[fullEditorSelected];
   const definition = editorDefinition(module);
@@ -1212,12 +1183,6 @@ function reviewEditorChanges() {
   if (before.pageNameCount !== after.pageNameCount || JSON.stringify(before.pages) !== JSON.stringify(after.pages)) messages.push(`Page layout updated · ${after.pages.length} pages.`);
   if (JSON.stringify(before.modules) !== JSON.stringify(after.modules)) {
     messages.push(`Module list, placement, or settings updated · ${before.modules.length} → ${after.modules.length} modules.`);
-  }
-  const originalModules = new Map(before.modules.map((module) => [module.id, module]));
-  for (const module of after.modules) {
-    if (originalModules.get(module.id)?.functionId === 17 && module.functionId === 15 && module.type === "I/Q") {
-      messages.push(`“${module.name}” migrated from function ID 17 to 15.`);
-    }
   }
   const starRecords = ({ modules, starred }) => starred.map(({ module, block, midiCc }) => [modules[module]?.id, block, midiCc]);
   if (JSON.stringify(starRecords(before)) !== JSON.stringify(starRecords(after))) messages.push("Starred parameters or MIDI CC assignments updated.");
@@ -2328,9 +2293,6 @@ $("#editor-undo").addEventListener("click", () => shiftEditorHistory(editorUndo,
 $("#editor-redo").addEventListener("click", () => shiftEditorHistory(editorRedo, editorUndo, "Edit restored."));
 $("#editor-review").addEventListener("click", reviewEditorChanges);
 $("#editor-discard").addEventListener("click", discardEditorDraft);
-$("#full-editor-iq").addEventListener("click", openIqMigration);
-$("#editor-iq-cancel").addEventListener("click", () => $("#editor-iq-dialog").close());
-$("#editor-iq-form").addEventListener("submit", applyIqMigration);
 $("#editor-module-duplicate").addEventListener("click", duplicateEditorModule);
 $("#full-editor-reset").addEventListener("click", resetEditorModule);
 $("#editor-module-up").addEventListener("click", () => changeModuleOrder(false, -1));
