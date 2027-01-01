@@ -1,4 +1,4 @@
-"""Generate the browser catalogs from Librarian’s stock schema and pinned ZoiB source."""
+"""Generate the browser catalogs using Librarian’s pinned ZoiB release."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "zoia_lib/common/schemas/ModuleIndex.json"
 DATA = ROOT / "web/data"
-ZOIB_REVISION = Path(__file__).with_name("zoib-revision.txt")
+ZOIB_PROVENANCE = Path("vendor/libzoib/README.md")
 
 
 def stock_catalog():
@@ -40,10 +40,21 @@ def stock_catalog():
     return json.dumps(catalog, separators=(",", ":")) + "\n"
 
 
-def zoib_catalog(checkout, library):
+def librarian_zoib_revision(librarian):
+    provenance = librarian / ZOIB_PROVENANCE
+    links = re.findall(
+        r"\[release commit\]\(https://github\.com/meanmedianmoge/ZoiB/commit/([0-9a-f]{40})\)",
+        provenance.read_text(encoding="utf-8")
+    )
+    if len(links) != 1:
+        raise ValueError(f"{provenance} must identify exactly one ZoiB release commit.")
+    return links[0]
+
+
+def zoib_catalog(checkout, library, expected_revision):
     revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
-    if revision != ZOIB_REVISION.read_text(encoding="ascii").strip():
-        raise ValueError(f"ZoiB checkout is at {revision}; use the revision in {ZOIB_REVISION.name}.")
+    if revision != expected_revision:
+        raise ValueError(f"ZoiB checkout is at {revision}; Librarian requires {expected_revision}.")
     modified = subprocess.check_output(
         ["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=no"], text=True
     )
@@ -104,14 +115,25 @@ def zoib_catalog(checkout, library):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--zoib-source", type=Path, required=True, help="Clean ZoiB checkout at scripts/zoib-revision.txt")
-    parser.add_argument("--native-library", type=Path, required=True, help="ZoiB native host library built from that checkout")
-    parser.add_argument("--check", action="store_true", help="Fail if a checked-in browser catalog differs")
+    parser.add_argument("--librarian-source", type=Path, required=True, help="Librarian 2.3 checkout with SDK provenance")
+    parser.add_argument("--print-zoib-revision", action="store_true", help="Print Librarian’s pinned ZoiB revision and exit")
+    parser.add_argument("--zoib-source", type=Path, help="Clean checkout of Librarian’s pinned ZoiB revision")
+    parser.add_argument("--native-library", type=Path, help="ZoiB native host library built from that checkout")
+    parser.add_argument("--check", action="store_true", help="Fail if the browser catalogs differ from generated output")
     args = parser.parse_args()
-    catalogs = {
-        DATA / "modules.json": stock_catalog(),
-        DATA / "zoib-layouts.json": zoib_catalog(args.zoib_source.resolve(), args.native_library.resolve()),
-    }
+    try:
+        revision = librarian_zoib_revision(args.librarian_source)
+        if args.print_zoib_revision:
+            print(revision)
+            return
+        if not args.zoib_source or not args.native_library:
+            parser.error("Catalog generation requires --zoib-source and --native-library.")
+        catalogs = {
+            DATA / "modules.json": stock_catalog(),
+            DATA / "zoib-layouts.json": zoib_catalog(args.zoib_source.resolve(), args.native_library.resolve(), revision),
+        }
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
     for path, contents in catalogs.items():
         if args.check:
             if not path.is_file() or path.read_bytes() != contents.encode("utf-8"):

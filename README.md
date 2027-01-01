@@ -87,15 +87,17 @@ either fork or clone the repo to get started. Some useful tools include:
 
 ## Patchwork catalogs
 
-The Pages build checks the committed browser catalogs before publishing. The stock catalog comes from Librarian’s module index. The custom catalog comes from the native module descriptors in the ZoiB commit pinned by `scripts/zoib-revision.txt`. The generator checks descriptor ownership using ZoiB’s shared FID registry and its own registry parser.
+Pages deploys Patchwork from the web branch. Each deployment reads the ZoiB release commit documented in `vendor/libzoib/README.md` on Librarian’s `2.3` branch. It builds the native catalog from that ZoiB commit, checks function IDs against the shared registry, and generates `web/data/zoib-layouts.json` before running the binary tests.
 
-To regenerate the catalogs on Linux, use a clean ZoiB checkout at the pinned revision and run these commands from the Patchwork repository. Replace `/path/to/ZoiB` with that checkout.
+To generate the catalog locally on Linux, use separate checkouts of Librarian `2.3` and the ZoiB commit it specifies. Run these commands from the Patchwork checkout after substituting your paths.
 
 ```sh
+python3 -B scripts/build_web_module_catalog.py \
+  --librarian-source /path/to/librarian-2.3 --print-zoib-revision
 make -C /path/to/ZoiB/src .obj/host/native/native.inc
 python3 -B scripts/build_web_module_catalog.py \
+  --librarian-source /path/to/librarian-2.3 \
   --zoib-source /path/to/ZoiB \
   --native-library /path/to/ZoiB/src/.obj/host/native/libzhost.so
+node --test scripts/tests/patchwork-binary.test.mjs
 ```
-
-Pass `--check` to verify without writing. To update ZoiB, update the pinned revision and regenerate the catalogs together.

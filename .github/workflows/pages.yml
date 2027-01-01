@@ -30,11 +30,19 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Read the pinned ZoiB revision
+      - name: Read Librarian 2.3 SDK provenance
+        uses: actions/checkout@v6
+        with:
+          ref: '2.3'
+          path: .librarian-2.3
+          sparse-checkout: vendor/libzoib/README.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Resolve Librarian’s ZoiB revision
         id: zoib
         run: |
-          revision=$(cat scripts/zoib-revision.txt)
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          revision=$(python3 -B scripts/build_web_module_catalog.py \
+            --librarian-source .librarian-2.3 --print-zoib-revision)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Check out ZoiB
         uses: actions/checkout@v6
@@ -45,12 +53,13 @@ jobs:
           persist-credentials: false
       - name: Build the native ZoiB catalog
         run: make -C .zoib-source/src -j2 .obj/host/native/native.inc
-      - name: Check the browser catalogs
+      - name: Generate and validate browser catalogs
         run: |
           python3 -B scripts/build_web_module_catalog.py \
+            --librarian-source .librarian-2.3 \
             --zoib-source .zoib-source \
-            --native-library .zoib-source/src/.obj/host/native/libzhost.so \
-            --check
+            --native-library .zoib-source/src/.obj/host/native/libzhost.so
+          git diff --exit-code -- web/data/modules.json
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
