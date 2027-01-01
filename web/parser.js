@@ -1,10 +1,4 @@
-import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.8";
-
-const LEGACY_FUNCTION_IDS = {
-  15: [192], // Old Slope Filter, now I/Q.
-  16: [193], // Old experimental Poly Pitch, now Sync Gate.
-  17: [192] // Slope Filter records have knobs, while Buffer has none.
-};
+import { blockHasPosition, configuredBlocks, customBlocks, optionValues } from "./moduleconfig.js?v=0.19.9";
 
 export const COLORS = {
   1: ["Blue", "#4f6dff"], 2: ["Green", "#56a55d"], 3: ["Red", "#ef4c4c"],
@@ -179,35 +173,21 @@ export function parsePatch(buffer, moduleIndex, customLayouts = {}) {
   for (const module of modules) {
     if (module.typeId !== 250 || module.version !== 0 || module.savedDataSize || module.savedDataLength) continue;
     const functionId = module.optionIndices[7];
-    // Match options, knob counts and wiring before interpreting a reused ID.
-    const layouts = [];
-    for (const candidate of [functionId, ...(LEGACY_FUNCTION_IDS[functionId] || [])]) {
-      let layout = customLayouts[candidate];
-      if (functionId === 16 && candidate === 193 && layout?.options[5]?.[1][3] === "Auto") {
-        // The older Poly Pitch at ID 16 used detection values 0–2.
-        layout = {
-          ...layout,
-          defaults: [...layout.defaults.slice(0, 5), 0],
-          options: [...layout.options.slice(0, 5), ["detection", layout.options[5][1].slice(0, 3)]]
-        };
-      }
-      if (!layout || module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
-          layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
-      const blocks = customBlocks(layout, module.optionIndices);
-      const has = (position, type) => blocks.some((block) => block.position === position && block.type.endsWith(type));
-      if (blocks.filter((block) => block.isParam).length !== module.parameterCount ||
-          connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
-            (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
-          starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
-      layouts.push({ candidate, layout, blocks });
-    }
-    if (layouts.length !== 1) continue;
-    const [{ candidate, layout, blocks }] = layouts;
+    // The registry owns each FID. A record that fails its registered layout
+    // stays unresolved instead of being interpreted as another module.
+    const layout = customLayouts[functionId];
+    if (!layout || module.optionIndices.slice(layout.options.length, 7).some(Boolean) ||
+        layout.options.some(([, values], index) => module.optionIndices[index] >= values.length)) continue;
+    const blocks = customBlocks(layout, module.optionIndices);
+    const has = (position, type) => blocks.some((block) => block.position === position && block.type.endsWith(type));
+    if (blocks.filter((block) => block.isParam).length !== module.parameterCount ||
+        connections.some((route) => (route.sourceModule === module.number && !has(route.sourceBlock, "_out")) ||
+          (route.destinationModule === module.number && !has(route.destinationBlock, "_in"))) ||
+        starred.some((star) => star.module === module.number && !has(star.block, "cv_in"))) continue;
     module.type = layout.name;
     module.displayName = module.customName || layout.name;
     module.blocks = blocks;
     module.customLayout = layout;
-    module.legacyFunctionId = candidate !== functionId;
     module.footprint = Math.max(1, blocks.length);
     blocks.filter((block) => block.isParam).forEach((block, index) => { module.parameters[index].name = block.name; });
   }

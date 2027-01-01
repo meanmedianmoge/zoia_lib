@@ -1,13 +1,13 @@
-import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.8";
-import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.8";
-import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.8";
-import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.8";
-import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.8";
-import { createZip, readZip } from "./zip.js?v=0.19.8";
+import { COLORS, parsePatch as decodePatch } from "./parser.js?v=0.19.9";
+import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, editPatchNames, insertModule } from "./editor.js?v=0.19.9";
+import { getPatch, getRevision, listBanks, listPatches, listRevisions, patchId, removeBank, removePatch, removeRevision, saveBank, savePatch, saveRevision } from "./library.js?v=0.19.9";
+import { configuredBlocks, customBlocks, defaultParameterRaw } from "./moduleconfig.js?v=0.19.9";
+import { browsePatches, downloadPatchFile, getPatchDetails } from "./patchstorage.js?v=0.19.9";
+import { createZip, readZip } from "./zip.js?v=0.19.9";
 
-import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.8";
+import { patchPoints, renderEditorView, routeKey } from "./editorviews.js?v=0.19.9";
 
-const ASSET_VERSION = "0.19.8";
+const ASSET_VERSION = "0.19.9";
 
 const $ = (selector) => document.querySelector(selector);
 const elements = {
@@ -800,7 +800,6 @@ function renderEditor() {
   $("#full-editor-patch-name").value = fullEditorDraft.patchName;
   $("#full-editor-module-count").textContent = `${model.modules.length} modules`;
   $("#editor-custom-notice").hidden = !currentPatch.modules.some((module) => module.typeId === 250);
-  $("#editor-legacy-notice").hidden = !currentPatch.modules.some((module) => module.legacyFunctionId);
   document.querySelectorAll("[data-editor-view]").forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.editorView === editorView.view)));
   const classic = editorView.view === "classic";
   $("#editor-classic").hidden = !classic;

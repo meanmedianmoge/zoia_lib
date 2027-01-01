@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createEmptyPatch, duplicateModule, nextFreeCc, editLayoutAndRoutes, editModuleConfigurations, editModuleSettings, insertModule } from "../../web/editor.js";
 import { parsePatch } from "../../web/parser.js";
+import { customBlocks } from "../../web/moduleconfig.js";
 
 const stock = JSON.parse(readFileSync(new URL("../../web/data/modules.json", import.meta.url)));
 const layouts = JSON.parse(readFileSync(new URL("../../web/data/zoib-layouts.json", import.meta.url)));
@@ -76,7 +77,6 @@ test("recognizes Sync Gate options and jack directions at ID 16", () => {
   const patch = parse(buffer);
   const module = patch.modules[0];
   assert.equal(module.type, "Sync Gate");
-  assert.equal(module.legacyFunctionId, false);
   assert.deepEqual(module.optionIndices, [...options, 16]);
   assert.deepEqual(module.blocks.map(({ label, type }) => [label, type]), [
     ["request", "cv_in"], ["gate", "cv_out"], ["start", "cv_out"], ["end", "cv_out"]
@@ -85,35 +85,56 @@ test("recognizes Sync Gate options and jack directions at ID 16", () => {
   assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
 });
 
-test("recognizes both Poly Pitch IDs and their conditional gate and pitch outputs", () => {
-  for (const id of [193, 16]) {
-    for (const [options, count] of [
-      [[5, 3, 6, 0, 0, 1, 0], 13],
-      [[1, 2, 0, 1, 1, 2, 0], 3],
-      [[0, 3, 0, 0, 0, 0, 0], 2]
-    ]) {
-      const buffer = customFixture(id, options, []);
-      const patch = parse(buffer);
-      const module = patch.modules[0];
-      assert.equal(module.type, "Poly Pitch");
-      assert.equal(module.legacyFunctionId, id === 16);
-      assert.equal(module.blocks.length, count);
-      assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
-    }
+test("matches every editable ZoiB layout to the 2.6.2 function ID registry", () => {
+  const expected = {
+    2: "Repitch", 3: "Transport", 4: "Sync LFO", 15: "I/Q", 16: "Sync Gate",
+    17: "Buffer", 18: "Head", 192: "Slope Filter", 193: "Poly Pitch"
+  };
+  assert.deepEqual(Object.fromEntries(Object.entries(layouts).map(([id, { name }]) => [id, name])), expected);
+  for (const [id, name] of Object.entries(expected)) {
+    const layout = layouts[id];
+    const options = [...layout.defaults, ...Array(7 - layout.defaults.length).fill(0)];
+    const parameters = customBlocks(layout, options).filter(({ isParam }) => isParam).map(({ default: raw }) => raw);
+    const buffer = customFixture(Number(id), options, parameters);
+    const patch = parse(buffer);
+    assert.equal(patch.modules[0].type, name);
+    assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
+  }
+
+  // Retired IDs plus registry IDs 9 (IR Room) and 14 (NAM) without browser layouts.
+  for (const id of [0, 1, 6, 7, 8, 9, 13, 14]) {
+    const buffer = customFixture(id, Array(7).fill(0), []);
+    const patch = parse(buffer);
+    assert.equal(patch.modules[0].type, `ZoiB Custom #${id}`);
+    assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
   }
 });
 
-test("preserves current I/Q and current and older Slope Filter function IDs", () => {
-  for (const [id, name, legacy] of [
-    [15, "I/Q", false], [192, "Slope Filter", false],
-    [17, "Slope Filter", true], [15, "Slope Filter", true]
+test("recognizes Poly Pitch conditional gate and pitch outputs at ID 193", () => {
+  for (const [options, count] of [
+    [[5, 3, 6, 0, 0, 1, 0], 13],
+    [[1, 2, 0, 1, 1, 2, 0], 3],
+    [[0, 3, 0, 0, 0, 0, 0], 2]
   ]) {
-    const slope = name === "Slope Filter";
-    const buffer = customFixture(id, slope ? [0, 1, 0, 0, 0, 0, 0] : Array(7).fill(0), slope ? [36988] : []);
+    const buffer = customFixture(193, options, []);
     const patch = parse(buffer);
-    assert.equal(patch.modules[0].type, name);
-    assert.equal(patch.modules[0].legacyFunctionId, legacy);
-    assert.equal(parse(edit(buffer, patch)).modules[0].optionIndices[7], id);
+    assert.equal(patch.modules[0].type, "Poly Pitch");
+    assert.equal(patch.modules[0].blocks.length, count);
+    assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
+  }
+});
+
+test("does not assign obsolete Slope Filter or Poly Pitch layouts to active IDs", () => {
+  for (const [id, options, parameters] of [
+    [15, [0, 1, 0, 0, 0, 0, 0], [36988]],
+    [16, [5, 3, 6, 0, 0, 1, 0], []],
+    [17, [0, 1, 0, 0, 0, 0, 0], [36988]]
+  ]) {
+    const buffer = customFixture(id, options, parameters);
+    const patch = parse(buffer);
+    assert.equal(patch.modules[0].type, `ZoiB Custom #${id}`);
+    assert.equal(patch.modules[0].customLayout, undefined);
+    assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
   }
 });
 
@@ -157,7 +178,7 @@ test("preserves Poly Pitch detection indices and scopes Auto to the current func
     assert.deepEqual(new Uint8Array(edit(current, patch)), new Uint8Array(current));
   }
   const legacy = parse(customFixture(16, [1, 3, 0, 0, 0, 2, 0], [])).modules[0];
-  assert.deepEqual(legacy.customLayout.options[5][1], ["Fundamental", "Direct", "Phase"]);
+  assert.equal(legacy.type, "ZoiB Custom #16");
   const unknown = parse(customFixture(16, [1, 3, 0, 0, 0, 3, 0], [])).modules[0];
   assert.equal(unknown.type, "ZoiB Custom #16");
 });
@@ -181,7 +202,6 @@ test("pins I/Q to ID 15 and Buffer to ID 17 without changing saved IDs", () => {
     const buffer = customFixture(id, Array(7).fill(0), []);
     const patch = parse(buffer);
     assert.equal(patch.modules[0].type, name);
-    assert.equal(patch.modules[0].legacyFunctionId, false);
     assert.deepEqual(new Uint8Array(edit(buffer, patch)), new Uint8Array(buffer));
   }
 
