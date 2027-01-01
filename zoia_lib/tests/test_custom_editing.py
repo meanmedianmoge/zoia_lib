@@ -93,6 +93,94 @@ class TestCustomEditing(unittest.TestCase):
             stage_options(self.editor, 0, {4: 1}, live=object())
         self.assertEqual(self.round_trip()["modules"][0]["options_binary"][4], 0)
 
+    def test_sync_lfo_inputs_round_trip(self):
+        self.add(4)
+        for phase, swing in ((0, 0), (1, 0), (1, 1), (0, 1), (0, 0)):
+            with self.subTest(phase=phase, swing=swing):
+                self.choose(5, phase)
+                self.choose(6, swing)
+                module = self.round_trip()["modules"][0]
+                self.assertEqual(module["options_binary"], [0, 0, 0, 0, 0, phase, swing, 4])
+                self.assertEqual(module["parameters_raw"], [32768] * (phase + swing))
+                resolve_offline_jacks([module])
+                expected = ["out [0]"] + ["phase [1]"] * phase + ["swing [2]"] * swing
+                self.assertEqual(list(module["blocks"]), expected)
+
+    def test_sync_lfo_live_edits_preserve_swing_and_out(self):
+        self.add(4)
+        ed = self.editor
+        change = stage_options(ed, 0, {5: 1, 6: 1}, live=object())
+        self.assertEqual(change.options, ((5, 0, 1), (6, 0, 1)))
+        self.choose(5, 1)
+        self.choose(6, 1)
+        ed.selected_modules[0][1]["parameters_raw"] = [10000, 45678]
+        self.add(4)
+        ed._add_connection(1, 0, 0, 2, 100, 0)
+        ed._add_connection(0, 0, 0, 1, 100, 0)
+        with self.assertRaisesRegex(ValueError, "Disconnect swing"):
+            stage_options(ed, 0, {6: 0}, live=object())
+        with self.assertRaisesRegex(ValueError, "Disconnect phase"):
+            stage_options(ed, 0, {5: 0}, live=object())
+        ed.connections.pop()
+        change = stage_options(ed, 0, {5: 0}, live=object())
+        self.assertFalse(change.wires)
+        change.apply(ed)
+        doc = self.round_trip()
+        self.assertEqual(doc["modules"][0]["parameters_raw"], [45678])
+        self.assertEqual(doc["connections"][0]["destination"], "0.2")
+        self.assertEqual(doc["connections"][0]["source"], "1.0")
+
+    def test_sync_lfo_legacy_catalog_only_accepts_original_layout(self):
+        self.add(4)
+        module = self.round_trip()["modules"][0]
+        resolve_offline_jacks([module])
+        self.catalog[4]["options"].pop()
+        self.assertNotIn(4, matching_layouts(self.catalog, []))
+        self.catalog[4]["options"].pop()
+        layout = matching_layouts(self.catalog, [module])[4]
+        self.assertEqual(layout["defaults"], [0] * 5)
+        self.assertEqual(layout["jacks"], [{"name": "out", "type": "cv_out"}])
+        module["options_binary"][6] = 1
+        self.assertNotIn(4, matching_layouts(self.catalog, [module]))
+
+    def test_buffer_and_head_live_options_and_file_round_trip(self):
+        self.add(17)
+        self.choose(0, 15)
+        self.choose(1, 5)
+        self.add(18)
+        self.choose(0, 15)
+        self.choose(2, 7)
+        ed = self.editor
+        ed._add_connection(1, 2, 0, 0, 100, 0)
+        self.assertEqual(ed.selected_modules[1][1]["parameters_raw"], [16384, 0, 0])
+        ed.selected_modules[1][1]["parameters_raw"] = [1234, 5678, 9012]
+        edit = stage_options(ed, 1, {1: 1, 3: 15, 4: 6, 5: 1}, live=object())
+        self.assertFalse(edit.wires)
+        edit.apply(ed)
+        doc = self.round_trip()
+        self.assertEqual(doc["connections"][0]["source"], "1.2")
+        resolve_offline_jacks(doc["modules"])
+        buffer, head = doc["modules"]
+        self.assertEqual(buffer["options_binary"], [15, 5, 0, 0, 0, 0, 0, 17])
+        self.assertEqual(head["options_binary"], [15, 1, 7, 15, 6, 1, 0, 18])
+        self.assertEqual(head["parameters_raw"], [5678, 9012])
+        self.assertEqual(list(head["blocks"]), ["spread [1]", "audio out [2]", "gain shape [3]"])
+        single = stage_options(ed, 1, {2: 0}, live=object())
+        self.assertEqual(list(single.after["blocks"]), ["audio out [2]"])
+        self.assertEqual(single.after["parameters_raw"], [])
+
+    def test_head_prevents_removing_wired_time_or_spread(self):
+        self.add(18)
+        self.choose(2, 1)
+        self.add(4)
+        ed = self.editor
+        for jack in (0, 1):
+            ed._add_connection(1, 0, 0, jack, 100, 0)
+        with self.assertRaisesRegex(ValueError, "Disconnect time"):
+            stage_options(ed, 0, {1: 1}, live=object())
+        with self.assertRaisesRegex(ValueError, "Disconnect spread"):
+            stage_options(ed, 0, {2: 0}, live=object())
+
     def test_sync_gate_transport_and_duration(self):
         self.add(16)
         for i, value in enumerate([15, 7, 6, 9]):

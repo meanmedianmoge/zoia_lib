@@ -87,6 +87,20 @@ class TestSendToZoia(unittest.TestCase):
         image[63] = 192
         return bytes(image)
 
+    def test_reject_legacy_slope_as_buffer_and_extended_lfo_on_old_package(self):
+        for fid, name, count, message in ((17, "Buffer", 2, "Slope Filter"), (4, "Sync LFO", 5, "phase")):
+            image = bytearray(self.custom_image())
+            image[63] = fid
+            if fid == 4:
+                image[61] = 1
+            struct.pack_into("<II", image, 48, 1, 0)
+            self.outgoing = bytes(image)
+            catalog = {fid: {"name": name, "options": [("option", ["off", "on"])] * count}}
+            with self.subTest(fid=fid), patch.object(zoib, "_custom_catalog", return_value=catalog):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.send(Mock(return_value=True))
+                self.sdk.zoib_patch_put.assert_not_called()
+
     def test_live_send_rechecks_module_identity_after_confirmation(self):
         expected = {192: {"name": "Slope Filter", "options": [("mode", ["low", "high"])]}}
         for active in ({}, {192: {"name": "Other", "options": []}},

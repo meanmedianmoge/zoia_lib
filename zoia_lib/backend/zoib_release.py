@@ -12,10 +12,10 @@ from zlib import adler32, crc32
 
 
 PROJECT = "https://github.com/meanmedianmoge/ZoiB"
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 ARCHIVE = f"zoib-v{VERSION}"
 DOWNLOAD_URL = f"{PROJECT}/releases/download/{VERSION}/{ARCHIVE}.zip"
-RELEASE_SHA256 = "ff11acdd453478aec1ea4dfcf9c01a6711f585bcc69abf86ee070fdfaeed78dc"
+RELEASE_SHA256 = "f3305402833ac49dd407f70429829875f7e668cb43397cbe34344fb4af4f8108"
 BASE_VERSION = "5.41"
 FIRMWARE = "eezo0541.bin"
 # The Monitor service reports the resident build ID and whole-file ZPK CRCs,
@@ -42,7 +42,7 @@ MODULE = "modules"
 PEDAL = "pedal-only"
 SYSTEM = "system"
 PACKAGES = {
-    "ZBASE": Package("ZBase", 0xDF55F564, REQUIRED, "Module and SD services", "sdcard/zoib"),
+    "ZBASE": Package("ZBase", 0xE7B56664, REQUIRED, "Module and SD services", "sdcard/zoib"),
     "MONITOR": Package("Monitor", 0x202F7A88, REQUIRED, "MIDI communication", "sdcard/zoib"),
     "PATCHMID": Package("PatchMid", 0x00B0A644, REQUIRED, "Live editing, quick refresh and patch transfers over MIDI"),
     "PANEL": Package("Panel", 0x79DA134B, REQUIRED, "Front panel control over MIDI · Preview"),
@@ -50,8 +50,10 @@ PACKAGES = {
     "REPITCH": Package("Repitch", 0x5607B98E, MODULE, "Pitch shifter", "sdcard/zoib"),
     "TRANSPRT": Package("Transport", 0x690EB889, MODULE, "Tempo master with optional transport CV outputs", "sdcard/zoib"),
     "PITCHCV": Package("Poly Pitch", 0xC47E4D30, MODULE, "One to six pitch CVs with optional gates · Experimental"),
-    "SYNC_LFO": Package("Sync LFO", 0x5E789A45, MODULE, "Modulation synced to Transport", "sdcard/zoib"),
-    "SYNCGATE": Package("Sync Gate", 0x0F6B9EBD, MODULE, "Quantized gates synced to Transport · Experimental"),
+    "SYNC_LFO": Package("Sync LFO", 0x503D0E0D, MODULE, "Transport modulation with optional phase and swing CV", "sdcard/zoib"),
+    "SYNCGATE": Package("Sync Gate", 0xE8474189, MODULE, "Quantized gates synced to Transport · Experimental"),
+    "BUFFER": Package("Buffer", 0x74E65BD4, MODULE, "Record up to 16 seconds for Head · Experimental"),
+    "HEAD": Package("Head", 0x66FAB538, MODULE, "One to eight delay taps per reader · Requires Buffer · Experimental"),
     "SLOPE": Package("Slope Filter", 0x0FF0B7B9, MODULE, "Low-pass or high-pass filter · Preview"),
     "IQ": Package("I/Q", 0x7994AF8B, MODULE, "90° phase splitter · Experimental"),
     # System experiments, pinned for identification only. Installation is manual.
@@ -66,7 +68,8 @@ EXTRAS = {name: pkg for name, pkg in PACKAGES.items() if pkg.group in (MODULE, P
 SD_FILES = (FIRMWARE, "zoib/boot.zbx")
 # A native patch stores function IDs, without package names or checksums.
 MODULE_PACKAGES = {2: "REPITCH", 3: "TRANSPRT", 4: "SYNC_LFO", 9: "CONV", 14: "NAM",
-                   15: "IQ", 16: "SYNCGATE", 192: "SLOPE", 193: "PITCHCV"}
+                   15: "IQ", 16: "SYNCGATE", 17: "BUFFER", 18: "HEAD",
+                   192: "SLOPE", 193: "PITCHCV"}
 MODULE_RECOVERY = (
     "Restore the missing .zpk files in /ZOIB/ on the SD card. Reboot with the card inserted "
     "or choose “Load modules from SD” in the ZoiB picker. Then reload the original patch."

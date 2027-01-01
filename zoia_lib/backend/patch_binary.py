@@ -14,15 +14,19 @@ ZOIB_MODULE_ID = 250
 
 def custom_function_ids(image):
     """Read dependencies from module headers without decoding stock layouts."""
+    return {options[7] for options, _ in custom_module_headers(image)}
+
+
+def custom_module_headers(image):
+    """Yield the saved option bytes and knob count for each custom module."""
     # Avoid imposing record-length checks on stock files. A match here is
     # only a candidate: the same bytes can occur in parameters or saved data.
     if struct.pack("<I", ZOIB_MODULE_ID) not in image:
-        return set()
+        return
     if len(image) < 24:
         raise ValueError("Incomplete ZOIA patch header.")
     count = struct.unpack_from("<I", image, 20)[0]
     position = 24
-    ids = set()
     for _ in range(count):
         if position + 40 > len(image):
             raise ValueError("Incomplete ZOIA module header.")
@@ -30,9 +34,8 @@ def custom_function_ids(image):
         if words < 10 or position + words * 4 > len(image):
             raise ValueError("Invalid ZOIA module length.")
         if module_id == ZOIB_MODULE_ID:
-            ids.add(image[position + 39])
+            yield image[position + 32:position + 40], struct.unpack_from("<I", image, position + 24)[0]
         position += words * 4
-    return ids
 
 
 class PatchBinary(Patch):

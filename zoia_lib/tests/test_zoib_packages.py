@@ -76,6 +76,15 @@ class TestPackages(unittest.TestCase):
         self.assertEqual(self.sdk.zoib_sd_get.call_count, 5)
         self.assertFalse(self.info.different)
 
+    def test_delay_pair_needs_current_zbase_and_installs_buffer_first(self):
+        self.info.packages["ZBASE"] = 0xDF55F564
+        self.assertIn("matching ZBase", installer.extras_unavailable_reason(self.info))
+        self.info.packages["ZBASE"] = release.REQUIRED_PACKAGES["ZBASE"]
+        self.install(extras=("HEAD", "BUFFER"))
+        self.assertEqual(self.loads, ["BUFFER", "HEAD"])
+        self.assertEqual(self.card["BUFFER.ZPK"], b"BUFFER")
+        self.assertEqual(self.card["HEAD.ZPK"], b"HEAD")
+
     def test_stage_transport_update_and_poly_pitch_together_for_reboot(self):
         self.info.packages["TRANSPRT"] = 0x0A323B84
         self.card["TRANSPRT.ZPK"] = b"previous transport"

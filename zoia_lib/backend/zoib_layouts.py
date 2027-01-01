@@ -75,6 +75,12 @@ def matching_layouts(catalog, modules):
                 and layout["options"] == advertised + [["outputs", ["off", "on"]]]):
             layout = dict(layout, options=advertised, defaults=layout["defaults"][:4],
                           jacks=layout["jacks"][:3])
+        # Original Sync LFO has only out at jack 0 and five options.
+        if (fid == 4 and layout["name"] == "Sync LFO" and len(advertised) == 5
+                and layout["options"] == advertised + [
+                    ["phase input", ["off", "on"]], ["swing control", ["off", "on"]]]):
+            layout = dict(layout, options=advertised, defaults=layout["defaults"][:5],
+                          jacks=layout["jacks"][:1])
         # Auto was appended without changing any jacks or saved indices.
         if (fid == 193 and layout["name"] == "Poly Pitch"
                 and advertised == layout["options"][:-1] + [
@@ -88,7 +94,7 @@ def matching_layouts(catalog, modules):
                 continue
             options = module["options_binary"]
             if (not module.get("zoib_jacks") or module["size_of_saveable_data"]
-                    or (fid == 3 and any(options[len(advertised):7]))
+                    or (fid in (3, 4) and any(options[len(advertised):7]))
                     or any(options[i] >= len(values) for i, (_, values) in enumerate(entry["options"]))
                     or active_blocks(layout, options) != module["blocks"]):
                 break

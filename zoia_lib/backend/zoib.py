@@ -14,7 +14,7 @@ from time import monotonic
 
 from zoia_lib.backend import zoib_release
 from zoia_lib.backend.zoib_layouts import matches_saved_jacks
-from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID, custom_function_ids
+from zoia_lib.backend.patch_binary import PatchBinary, ZOIB_MODULE_ID, custom_module_headers
 
 PATCH_SIZE = 32768
 ABI_VERSION = 5
@@ -407,7 +407,7 @@ def read_metrics(connection, cancelled, query=None):
 
     with _monitor_session(connection, cancelled) as (sdk, session, check):
         if not hasattr(sdk, "zoib_metrics"):
-            raise RuntimeError("Package metrics require the ZoiB 2.6.0 desktop library.")
+            raise RuntimeError("Package metrics require the ZoiB 2.6.1 desktop library.")
         pattern = query.encode("ascii") if query else None
         check(sdk.zoib_metrics(session, pattern, visit, None), "Reading package metrics")
     return rows
@@ -704,7 +704,8 @@ def _check_custom_modules(ids, catalog, expected):
 def send_patch(connection, cancelled, image, backup_directory, confirm, *, expected_catalog=None):
     """Back up the current patch and send only after confirm accepts that backup."""
     _used_patch_bytes(image)
-    ids = custom_function_ids(image)
+    headers = list(custom_module_headers(image))
+    ids = {options[7] for options, _ in headers}
     with _patch_session(connection, cancelled, attempts=1) as session:
         state = _patch_state(*session)
         original = _get_patch(*session)
@@ -718,7 +719,19 @@ def send_patch(connection, cancelled, image, backup_directory, confirm, *, expec
 
         if ids:
             # The user may have switched devices or packages since opening the editor.
-            _check_custom_modules(ids, _custom_catalog(*session), expected_catalog)
+            catalog = _custom_catalog(*session)
+            _check_custom_modules(ids, catalog, expected_catalog)
+            # Files opened offline have no originating device catalog. Guard
+            # incompatible layouts before sending any bytes to the pedal.
+            for options, knobs in headers:
+                fid = options[7]
+                entry = catalog[fid]
+                if fid == 17 and entry["name"] == "Buffer" and knobs:
+                    raise RuntimeError("Module #17 has controls that Buffer cannot load. "
+                                       "Check for an older Slope Filter before sending.")
+                if fid == 4 and entry["name"] == "Sync LFO" and any(options[5:7]):
+                    if len(entry["options"]) < 7:
+                        raise RuntimeError("This Sync LFO package lacks phase and swing inputs.")
         if _patch_state(*session) != state:
             raise RuntimeError("The active patch changed after the backup. Start a new Send to ZOIA.")
         current = _get_patch(*session)

@@ -270,7 +270,7 @@ class TestSetupPanel(unittest.TestCase):
         self.finish()
         self.assertEqual(set(self.read_info.return_value.different), set(old) - {"PATCH"})
         self.assertIn("boot.zbx", self.tab.setup_status.text())
-        self.assertNotIn("matches 2.6.0", self.tab.firmware.text())
+        self.assertNotIn("matches 2.6.1", self.tab.firmware.text())
         self.assertFalse(self.tab.install_button.isEnabled())
 
     def test_standalone_patch_requires_removal(self):

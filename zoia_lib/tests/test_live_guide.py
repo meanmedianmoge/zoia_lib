@@ -60,6 +60,7 @@ class TestRelease(unittest.TestCase):
             {p.relative_to(optional).as_posix() for p in optional.rglob("*.zpk")},
             {"modules/repitch.zpk", "modules/sync_lfo.zpk", "modules/transprt.zpk", "modules/slope.zpk",
              "modules/iq.zpk", "modules/syncgate.zpk", "modules/pitchcv.zpk",
+             "modules/buffer.zpk", "modules/head.zpk",
              "pedal-only/nam.zpk", "pedal-only/conv.zpk"},
         )
         self.assertEqual((second / "zoib/patchmid.zpk").read_bytes(), b"patchmid.zpk")
