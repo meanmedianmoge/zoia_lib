@@ -141,6 +141,18 @@ struct zoib_install_item { enum zoib_action action; struct zoib_live_package pac
  * Use boot.zbx and packages from the same build. */
 ZOIB_API zoib_result zoib_pkg_info(const struct zoib_blob *, struct zoib_package_info *);
 
+struct zoib_pkg_interface {
+    zoib_string name;
+    uint16_t version, slots;
+    int provided; /* nonzero for an export, zero for a requirement */
+};
+typedef zoib_result (*zoib_pkg_interface_fn)(void *, const struct zoib_pkg_interface *);
+/* As above, visiting exports then requirements in file order after validation.
+ * The record is borrowed for the call. NULL skips enumeration. The first
+ * visitor error stops enumeration and leaves the output unchanged. */
+ZOIB_API zoib_result zoib_pkg_info_with_interfaces(const struct zoib_blob *, struct zoib_package_info *,
+                                                   zoib_pkg_interface_fn visit, void *context);
+
 /* Install in RAM, not on the card. Load dependencies first. A matching
  * active package gives ZOIB_UNCHANGED without uploading the file. Otherwise
  * expect ZOIB_LOADED or ZOIB_REPLACED. All three return the active record.

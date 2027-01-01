@@ -237,6 +237,7 @@ zoib_result zoib_packages(zoib_session *s, zoib_package_fn visit, void *context)
 
 struct plan {
     struct zoib_package_info info;
+    struct zpk_contract contract;
     bool provider;
 };
 
@@ -274,21 +275,37 @@ static zoib_result inspect(const struct zoib_blob *blob, struct plan *plan)
     info->crc = crc32(0, p, n);
     info->fixups = m.nfix;
     info->hooks = m.nhook;
+    plan->contract = m.contract;
     plan->provider = m.contract.provides || m.nhook;
     return ZOIB_OK;
 }
 
 zoib_result zoib_pkg_info(const struct zoib_blob *blob, struct zoib_package_info *out)
 {
-    if (!out) {
-        return ZOIB_EINVAL;
-    }
+    return zoib_pkg_info_with_interfaces(blob, out, NULL, NULL);
+}
+
+zoib_result zoib_pkg_info_with_interfaces(const struct zoib_blob *blob, struct zoib_package_info *out,
+                                          zoib_pkg_interface_fn visit, void *context)
+{
+    if (!out) return ZOIB_EINVAL;
     struct plan plan = {0};
     zoib_result rv = inspect(blob, &plan);
-    if (rv == ZOIB_OK) {
-        *out = plan.info;
+    if (rv != ZOIB_OK) return rv;
+    const struct zpk_contract *contract = &plan.contract;
+    unsigned count = contract->provides + contract->requires;
+    for (unsigned i = 0; visit && i < count; ++i) {
+        struct zpk_interface id;
+        zpk_interface_at(contract->interfaces, i, &id);
+        struct zoib_pkg_interface record = {
+            .version = id.version, .slots = id.slots, .provided = i < contract->provides,
+        };
+        to_string(&record.name, id.name.text, sizeof id.name.text);
+        rv = visit(context, &record);
+        if (rv != ZOIB_OK) return rv;
     }
-    return rv;
+    *out = plan.info;
+    return ZOIB_OK;
 }
 
 static bool matches(const struct zoib_live_package *a, const struct zoib_package_info *p)

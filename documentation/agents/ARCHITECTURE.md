@@ -131,3 +131,15 @@ These are acceptance targets. Some expose known gaps at the baseline. Start with
 | Classic duplicate and reorder | Drag a Rack knob, choose Duplicate Module in Classic and move a list row. Undo and redo across views. | Preserve the knob edit, independent configs, stable IDs, exact gains and export bytes. One multi-selection drop adds one history entry. Undo and redo restore the selected group and focused module, including after a tab switch. |
 | Structural edits | Insert before a module, paste at a nonzero row, reorder, delete and undo. Include parallel and unresolved cables. | Text endpoints agree with all raw indices. Valid text endpoints take precedence. Incomplete endpoints without a usable fallback fail export. |
 | Live recovery | Inject a timeout, stale revision, deferred snapshot with a second edit, and disconnect before readback. | No mutation replay. Only confirmed state advances. Incomplete data stays blocked until verified. |
+
+### ZoiB package dependency checks
+
+[The installer](../../zoia_lib/backend/zoib_packages.py) uses the host SDK to inspect the
+verified release files. It checks the RAM load order separately from the set
+staged for reboot. The pinned bootloader supplies INSTALL, SCHED and SDLOAD.
+Only matching package CRCs establish active providers. When installing extras
+on SD, verify the required provider files on the card before any write. Keep
+patch-level relationships such as Head reading from Buffer separate from
+package interface declarations. Never add an unselected package to the card
+to satisfy a missing dependency. Run `zoia_lib.tests.test_zoib_packages` with
+`ZOIB_RELEASE_ZIP` pointing to the pinned ZIP to check the native binding.

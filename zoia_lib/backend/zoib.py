@@ -85,6 +85,23 @@ class ZoibBlob(c.Structure):
     _fields_ = [("bytes", BytePointer), ("size", c.c_size_t)]
 
 
+class ZoibPackageInfo(c.Structure):
+    _fields_ = [
+        ("name", c.c_char * 64), ("kind", c.c_char * 64), ("build_id", c.c_uint8 * 16),
+        ("size", c.c_uint32), ("image_size", c.c_uint32), ("checksum", c.c_uint32),
+        ("crc", c.c_uint32), ("fixups", c.c_uint32), ("hooks", c.c_uint32),
+    ]
+
+
+class ZoibPackageInterface(c.Structure):
+    _fields_ = [
+        ("name", c.c_char * 64), ("version", c.c_uint16), ("slots", c.c_uint16), ("provided", c.c_int),
+    ]
+
+
+InterfaceVisitor = c.CFUNCTYPE(c.c_int, c.c_void_p, c.POINTER(ZoibPackageInterface))
+
+
 class ZoibInstallItem(c.Structure):
     _fields_ = [("action", c.c_int), ("package", ZoibLivePackage)]
 
@@ -234,6 +251,11 @@ def load_sdk():
             function.argtypes = args
             function.restype = result
         # Earlier ABI 5 libraries support editing but predate package metrics.
+        if hasattr(sdk, "zoib_pkg_info_with_interfaces"):
+            sdk.zoib_pkg_info_with_interfaces.argtypes = (
+                c.POINTER(ZoibBlob), c.POINTER(ZoibPackageInfo), InterfaceVisitor, c.c_void_p,
+            )
+            sdk.zoib_pkg_info_with_interfaces.restype = c.c_int
         if hasattr(sdk, "zoib_metrics"):
             sdk.zoib_metrics.argtypes = (c.c_void_p, c.c_char_p, MetricVisitor, c.c_void_p)
             sdk.zoib_metrics.restype = c.c_int

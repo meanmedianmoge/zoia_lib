@@ -79,7 +79,63 @@ def _buffer(data):
     return (c.c_uint8 * len(data)).from_buffer_copy(data)
 
 
-def _sync_card(sdk, sd, check, boot, packages, targets, root, progress):
+def _interfaces(sdk, name, data):
+    inspect = getattr(sdk, "zoib_pkg_info_with_interfaces", None)
+    if inspect is None:
+        raise RuntimeError("Package checks require the updated Librarian SDK. Rebuild or update libzoib.")
+    records = []
+
+    @zoib.InterfaceVisitor
+    def collect(_, pointer):
+        item = pointer.contents
+        records.append((item.name, item.version, item.slots, bool(item.provided)))
+        return zoib.OK
+
+    blob = zoib.ZoibBlob(_buffer(data), len(data))
+    info = zoib.ZoibPackageInfo()
+    if (inspect(c.byref(blob), c.byref(info), collect, None) != zoib.OK
+            or info.name != name.encode() or bytes(info.build_id).hex() != release.BUILD_ID
+            or info.crc != release.PACKAGES[name].crc):
+        raise RuntimeError(f"Cannot verify {name}.ZPK against ZoiB {release.VERSION}.")
+    return [(key.decode("ascii"), version, slots, provided) for key, version, slots, provided in records]
+
+
+# Built into the pinned boot.zbx. These are the only providers outside ZPKs.
+_BUILTINS = {"INSTALL": (4, 4), "SCHED": (1, 3), "SDLOAD": (1, 1)}
+
+
+def _dependencies(contracts, active, sequence):
+    """Check exact interfaces in load order. Return external files needed at boot."""
+    available = {key: (abi, None) for key, abi in _BUILTINS.items()}
+    external = set()
+
+    def publish(name):
+        for key, version, slots, provided in contracts[name]:
+            if provided:
+                if key in available:
+                    raise RuntimeError(f"{name} duplicates the {key} interface.")
+                available[key] = ((version, slots), name)
+
+    for name in contracts:
+        if name not in sequence and active.get(name) == release.PACKAGES[name].crc:
+            publish(name)
+    for name in sequence:
+        for key, version, slots, provided in contracts[name]:
+            if provided:
+                continue
+            abi, owner = available.get(key, (None, None))
+            if abi != (version, slots):
+                raise RuntimeError(
+                    f"{name} needs {key} v{version} ({slots} slots). "
+                    "Install the matching provider first and check the device again."
+                )
+            if owner and owner not in sequence:
+                external.add(owner)
+        publish(name)
+    return sorted(external)
+
+
+def _sync_card(sdk, sd, check, boot, packages, targets, root, progress, providers=()):
     def read(filename):
         received = c.c_size_t()
         data = (c.c_uint8 * MAX_PACKAGE)()
@@ -95,6 +151,11 @@ def _sync_card(sdk, sd, check, boot, packages, targets, root, progress):
 
     if "PATCHMID" in targets and read("PATCH.ZPK") is not None:
         raise RuntimeError("Back up and remove standalone PATCH.ZPK from /ZOIB/ before installing PatchMid.")
+
+    # Active providers can be RAM-only or differ from the next boot.
+    for name in providers:
+        if read(f"{name}.ZPK") != packages[name]:
+            raise RuntimeError(f"Missing or different {name}.ZPK on the card. Update it before installing extras.")
 
     # A replace truncates immediately. Read and back up every changed file
     # before starting the first write, even if the device reports it inactive.
@@ -148,15 +209,22 @@ def install_packages(connection, cancelled, request, progress):
         progress(f"Verifying the Getting Started download at {request.archive}…")
     else:
         progress(f"Downloading and verifying ZoiB {release.VERSION} from GitHub…")
-    need_helper = persistent and "SDMIDI" not in info.packages
-    files = set(targets if persistent else missing)
-    if need_helper:
-        files.add("SDMIDI")
+    # The verified archive supplies reference bytes for active providers.
+    files = set(targets if persistent else missing) | set(release.REQUIRED_PACKAGES)
     boot, packages = _release_files(request.archive, files)
     progress("Rechecking firmware and packages…")
     with zoib._monitor_session(connection, cancelled) as (sdk, session, check):
         if zoib._device_info(sdk, session, check, cancelled) != info:
             raise RuntimeError("ZoiB setup changed. Check the device and review the package list again.")
+
+        progress("Checking package dependencies…")
+        contracts = {name: _interfaces(sdk, name, packages[name]) for name in sorted(files)}
+        providers = _dependencies(contracts, info.packages, targets) if persistent else ()
+        # A staged upgrade may depend on providers available only after reboot.
+        # Separately check just the sequence that will actually run in RAM.
+        bootstrap = [name for name in ("ZBASE", "SDMIDI") if persistent and name not in info.packages]
+        remaining = [] if different else [name for name in missing if name not in bootstrap]
+        _dependencies(contracts, info.packages, bootstrap + remaining)
 
         def load(name):
             progress(f"Loading {name} into memory…")
@@ -170,17 +238,13 @@ def install_packages(connection, cancelled, request, progress):
         # Bootstrap SD access before writing. An extras-only transfer may
         # load SdMidi in memory but never changes the required files on SD.
         if persistent:
-            if "ZBASE" in missing:
-                load("ZBASE")
-                missing.remove("ZBASE")
-            if need_helper:
-                load("SDMIDI")
-                if "SDMIDI" in missing:
-                    missing.remove("SDMIDI")
+            for name in bootstrap:
+                load(name)
             sd = c.c_void_p()
             check(sdk.zoib_sd_create(session, c.byref(sd)), "Opening the card", sd=True)
             try:
-                result = _sync_card(sdk, sd, check, boot, packages, targets, request.backup_root, progress)
+                result = _sync_card(sdk, sd, check, boot, packages, targets, request.backup_root,
+                                    progress, providers)
             finally:
                 sdk.zoib_sd_destroy(sd)
             if different:
@@ -189,7 +253,7 @@ def install_packages(connection, cancelled, request, progress):
             result = f"Loaded {', '.join(missing)} until reboot. The SD card is unchanged."
 
         try:
-            for name in missing:
+            for name in remaining:
                 load(name)
         except RuntimeError as error:
             if persistent:

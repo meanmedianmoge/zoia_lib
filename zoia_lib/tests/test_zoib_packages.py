@@ -1,4 +1,5 @@
 import ctypes as c
+import os
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +26,13 @@ class TestPackages(unittest.TestCase):
         self.sdk = Mock()
         self.sdk.zoib_create.return_value = self.sdk.zoib_ping.return_value = zoib.OK
         self.sdk.zoib_pkg_install.side_effect = self.load
+        self.contracts = {
+            "ZBASE": [("ZMOD", 2, 9, True), ("SDFS", 1, 7, True), ("SCHED", 1, 3, False)],
+            "MONITOR": [("MIDI", 2, 1, True)],
+            "SDMIDI": [("SDFS", 1, 7, False), ("MIDI", 2, 1, False)],
+            "SYNC_LFO": [("ZMOD", 2, 9, False)],
+        }
+        self.sdk.zoib_pkg_info_with_interfaces.side_effect = self.inspect
         self.sdk.zoib_sd_create.return_value = zoib.OK
         self.sdk.zoib_sd_get.side_effect = self.read
         self.sdk.zoib_sd_put.side_effect = self.write
@@ -32,6 +40,18 @@ class TestPackages(unittest.TestCase):
         self.enterContext(patch.object(zoib, "load_sdk", return_value=self.sdk))
         self.probe = self.enterContext(patch.object(zoib, "_device_info", return_value=self.info))
         self.release = self.enterContext(patch.object(installer, "_release_files", return_value=(b"boot", self.packages)))
+
+    def inspect(self, pointer, output, visitor, context):
+        blob = pointer._obj
+        name = bytes(blob.bytes[:blob.size])
+        info = output._obj
+        info.name = name
+        info.build_id[:] = bytes.fromhex(release.BUILD_ID)
+        info.crc = release.PACKAGES[name.decode()].crc
+        for key, version, slots, provided in self.contracts.get(name.decode(), ()):
+            item = zoib.ZoibPackageInterface(key.encode(), version, slots, provided)
+            self.assertEqual(visitor(context, c.byref(item)), zoib.OK)
+        return zoib.OK
 
     def load(self, session, pointer, output):
         blob = c.cast(pointer, c.POINTER(zoib.ZoibBlob)).contents
@@ -72,9 +92,45 @@ class TestPackages(unittest.TestCase):
         self.install(extras=("SYNC_LFO", "TRANSPRT"))
         self.assertEqual(self.card, {**previous, "SYNC_LFO.ZPK": b"SYNC_LFO", "TRANSPRT.ZPK": b"TRANSPRT"})
         self.assertEqual(self.loads, ["SDMIDI", "TRANSPRT", "SYNC_LFO"])
-        self.assertEqual(self.release.call_args.args[1], {"SDMIDI", "TRANSPRT", "SYNC_LFO"})
-        self.assertEqual(self.sdk.zoib_sd_get.call_count, 5)
+        self.assertEqual(self.release.call_args.args[1], set(release.REQUIRED_PACKAGES) | {"TRANSPRT", "SYNC_LFO"})
+        self.assertEqual(self.sdk.zoib_sd_get.call_count, 6)
         self.assertFalse(self.info.different)
+
+    def test_wrong_interface_stops_before_helper_or_writes(self):
+        del self.info.packages["SDMIDI"]
+        for version, slots in [(1, 9), (2, 8)]:
+            self.contracts["ZBASE"] = [("ZMOD", version, slots, True)]
+            with self.assertRaisesRegex(RuntimeError, "SYNC_LFO needs ZMOD v2"):
+                self.install(extras=("SYNC_LFO",))
+        self.assertFalse(self.loads or self.writes)
+        self.sdk.zoib_sd_create.assert_not_called()
+
+    def test_card_provider_must_survive_reboot(self):
+        del self.card["ZBASE.ZPK"]
+        with self.assertRaisesRegex(RuntimeError, "ZBASE.ZPK on the card"):
+            self.install(extras=("SYNC_LFO",))
+        self.assertFalse(self.loads or self.writes)
+        self.card["ZBASE.ZPK"] = b"ZBASE"
+        self.install(extras=("SYNC_LFO",))
+        self.assertEqual(self.writes, ["SYNC_LFO.ZPK"])
+
+    def test_missing_inspection_and_corrupt_files_fail_closed(self):
+        for inspector in (None, Mock(return_value=zoib.IO_ERROR)):
+            self.sdk.zoib_pkg_info_with_interfaces = inspector
+            with self.assertRaisesRegex(RuntimeError, "SDK|Cannot verify"):
+                self.install(False, ("SYNC_LFO",))
+        self.assertFalse(self.loads or self.writes)
+
+    def test_provider_order_duplicates_and_unknown_builds(self):
+        check = installer._dependencies
+        with self.assertRaisesRegex(RuntimeError, "needs ZMOD"):
+            check(self.contracts, {}, ["SYNC_LFO", "ZBASE"])
+        with self.assertRaisesRegex(RuntimeError, "needs ZMOD"):
+            check(self.contracts, {"ZBASE": 1}, ["SYNC_LFO"])
+        self.assertEqual(check(self.contracts, {}, ["ZBASE", "SYNC_LFO"]), [])
+        self.contracts["ZBASE"].append(("SCHED", 1, 3, True))
+        with self.assertRaisesRegex(RuntimeError, "duplicates"):
+            check(self.contracts, {}, ["ZBASE"])
 
     def test_delay_pair_needs_current_zbase_and_installs_buffer_first(self):
         self.info.packages["ZBASE"] = 0xDF55F564
@@ -225,6 +281,21 @@ class TestPackages(unittest.TestCase):
 
 
 class TestReleaseSource(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ZOIB_RELEASE_ZIP"), "set ZOIB_RELEASE_ZIP for native inspection")
+    def test_pinned_package_interfaces(self):
+        archive = Path(os.environ["ZOIB_RELEASE_ZIP"])
+        self.assertTrue(archive.is_file())
+        _, packages = installer._release_files(archive, release.PACKAGES)
+        sdk = zoib.load_sdk()
+        contracts = {name: installer._interfaces(sdk, name, data) for name, data in packages.items()}
+        self.assertEqual(installer._dependencies(contracts, {}, tuple(release.PACKAGES)), [])
+        self.assertEqual(installer._dependencies(contracts, release.REQUIRED_PACKAGES, ("PLAN",)), ["ZBASE"])
+        self.assertIn(("ZCLEAR", 1, 1, False), contracts["PLAN"])
+        with self.assertRaisesRegex(RuntimeError, "PLAN needs ZCLEAR"):
+            installer._dependencies(contracts, {}, ("PLAN",))
+        with self.assertRaisesRegex(RuntimeError, "Cannot verify"):
+            installer._interfaces(sdk, "PLAN", packages["ZBASE"])
+
     def test_untrusted_archive_never_reaches_device(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "release.zip"
