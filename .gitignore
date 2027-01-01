@@ -149,3 +149,6 @@ dmypy.json
 # documentation/resources
 .github/copilot-instructions.md
 .github/workflows/zoia_lib.code-workspace
+
+# Generated from Librarian’s ZoiB release for Patchwork.
+/web/data/zoib-layouts.json
