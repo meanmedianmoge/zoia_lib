@@ -1,12 +1,12 @@
 # ZoiB host SDK
 
-`sdk/` matches the [ZoiB 2.6.0 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.6.0)
-byte for byte. The [release commit](https://github.com/meanmedianmoge/ZoiB/commit/e82e01b8761a85c3d88a019d71059367dfae763e)
-includes all 45 SDK files. ZPK v4 requires a matching loader and packages. The SDK exposes package counters and live module
+`sdk/` matches the [ZoiB 2.6.1 release](https://github.com/meanmedianmoge/ZoiB/releases/tag/2.6.1)
+byte for byte. The [release commit](https://github.com/meanmedianmoge/ZoiB/commit/053820faae10ebf4b26fad1093a5cefb28bafc1c)
+includes all 46 SDK files. ZPK v4 requires a matching loader and packages. The SDK exposes package counters and live module
 readings through `zoib_metrics()`. Patch operations accept Euroburo fixed panel
 keys 44 through 58 on page 127 for jack focus, parameters and cable endpoints.
-The SHA-256 of `zoib-v2.6.0.zip` is
-`ff11acdd453478aec1ea4dfcf9c01a6711f585bcc69abf86ee070fdfaeed78dc`.
+The SHA-256 of `zoib-v2.6.1.zip` is
+`f3305402833ac49dd407f70429829875f7e668cb43397cbe34344fb4af4f8108`.
 The MIT notice in `LICENSE` comes from the same repository and ships with the library.
 
 The release includes the Euroburo fix from [ZoiB commit 57b281a](https://github.com/meanmedianmoge/ZoiB/commit/57b281a86845a058f7de982e326b88250df53f0e).
@@ -25,5 +25,5 @@ From the Librarian root, regenerate the editor layouts with
 `FW_VERSION=0541 python3 tools/build-zoib-layouts.py ../ZoiB`.
 For release builds, verify that the checkout matches the pinned release
 commit above before regenerating layouts. Packaging uses the vendored SDK.
-The 2.6.0 descriptors include Transport's optional CV outputs and Poly Pitch
-(FID 193) with Auto detection.
+The 2.6.1 SDK includes the shared function ID registry. The editor layouts
+include Sync LFO phase and swing, Buffer (FID 17) and Head (FID 18).

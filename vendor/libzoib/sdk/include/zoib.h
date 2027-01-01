@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "zoib_result.h"
+#include "zfid.h"
 
 #ifdef __cplusplus
 extern "C" {
