@@ -426,6 +426,36 @@ class TestCustomEditing(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(image(), expected)
 
+    def test_rejected_custom_combo_and_reset_preserve_cable_star_and_override(self):
+        self.add(4)
+        self.choose(5, 1)
+        ed = self.editor
+        view = ed.routing_editor
+        ed.param_controls["0_phase [1]"]["star_checkbox"].click()
+        view._sync_classic()
+        view._edit("0.0", "0.1", 8123)
+        ed.module_overrides["zoib:4"] = {"values": [0, 0, 0, 0, 0, 1, 0]}
+        with patch.object(ed, "_save_module_overrides") as save:
+            for reason in ("Unstar", "Disconnect"):
+                before = deepcopy(view._classic_data())
+                history = view.doc.undo.copy()
+                with patch.object(QMessageBox, "warning") as warning:
+                    self.choose(5, 0)
+                    self.assertEqual(self.option_combo(5).currentIndex(), 1)
+                    self.assertIn(reason, warning.call_args.args[2])
+                    self.click_reset()
+                    self.assertEqual(warning.call_count, 2)
+                    self.assertIn(reason, warning.call_args.args[2])
+                self.app.processEvents()
+                self.assertEqual(view._classic_data(), before)
+                self.assertEqual(view.doc.undo, history)
+                self.assertIn("zoib:4", ed.module_overrides)
+                save.assert_not_called()
+                if reason == "Unstar":
+                    ed.param_controls["0_phase [1]"]["star_checkbox"].click()
+                    view._sync_classic()
+                    view._edit("0.0", "0.1", 9175)
+
     def test_custom_reset_with_unchanged_options_restores_knob_only(self):
         self.add(192)
         ed = self.editor
