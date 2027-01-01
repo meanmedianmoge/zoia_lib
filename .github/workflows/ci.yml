@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main, master, '2.3', ipad ]
+    branches: [ main, master, '2.3' ]
   pull_request:
-    branches: [ main, master, '2.3', ipad ]
+    branches: [ main, master, '2.3' ]
 
 jobs:
   verify:

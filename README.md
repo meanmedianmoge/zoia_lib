@@ -97,16 +97,16 @@ either fork or clone the repo to get started. Some useful tools include:
 
 ## Patchwork catalogs
 
-Pages deploys Patchwork from the web branch. Each deployment reads the ZoiB release commit documented in `vendor/libzoib/README.md` on Librarian’s `2.3` branch. It builds the native catalog from that ZoiB commit, checks function IDs against the shared registry, and generates `web/data/zoib-layouts.json` before running the binary tests.
+Pages deploys Patchwork from `2.3`. Each deployment reads the ZoiB release commit documented in `vendor/libzoib/README.md` on Librarian’s `2.3` branch. It builds the native catalog from that ZoiB commit, checks function IDs against the shared registry, and generates `web/data/zoib-layouts.json` before running the binary tests.
 
-To generate the catalog locally on Linux, use separate checkouts of Librarian `2.3` and the ZoiB commit it specifies. Run these commands from the Patchwork checkout after substituting your paths.
+To generate the catalog locally on Linux, run these commands from the root of Librarian `2.3`. Use a clean ZoiB checkout at the revision printed by the first command.
 
 ```sh
 python3 -B scripts/build_web_module_catalog.py \
-  --librarian-source /path/to/librarian-2.3 --print-zoib-revision
+  --librarian-source . --print-zoib-revision
 make -C /path/to/ZoiB/src .obj/host/native/native.inc
 python3 -B scripts/build_web_module_catalog.py \
-  --librarian-source /path/to/librarian-2.3 \
+  --librarian-source . \
   --zoib-source /path/to/ZoiB \
   --native-library /path/to/ZoiB/src/.obj/host/native/libzhost.so
 node --test scripts/tests/patchwork-binary.test.mjs
